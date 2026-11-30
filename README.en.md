@@ -24,7 +24,7 @@
 </p>
 
 <p align="center">
-  <a href="#quick-start">Quick start</a> · <a href="#join-the-community">Join the community</a> · <a href="#video-tutorial">Video tutorial</a> · <a href="#example-videos">Example videos</a> · <a href="https://shortdramas.xiazq.com">NovelVids service</a> · <a href="#local-development">Local development</a> · <a href="#development-and-community">Contribute</a> · <a href="#support-the-project">Support the project</a>
+  <a href="#quick-start">Quick start</a> · <a href="#video-tutorial">Video tutorial</a> · <a href="#example-videos">Example videos</a> · <a href="https://shortdramas.xiazq.com">NovelVids service</a> · <a href="#local-development">Local development</a> · <a href="#development-and-community">Contribute</a>
 </p>
 
 ## Quick start
@@ -48,19 +48,6 @@ Use scripts/export_skill.py from https://github.com/Anning01/novelvids to instal
 After a PR is merged into `main`, GitHub Actions checks the code, builds both Docker images and publishes a release. Versions advance automatically (`1.2.0 → 1.3.0 → 1.4.0`). Version metadata is generated in the release tag and package; the workflow never pushes a commit to `main`. Failed builds are not published.
 
 For an existing standard SQLite Compose installation, run `sh scripts/update/install-docker.sh` once from its installation directory. The updater runs in a separate container on Linux Docker or Docker Desktop, preserves existing Compose overrides and data mounts, and attaches its control socket by recreating only the backend. Only the updater receives the Docker socket needed to manage containers. Administrators can then select **Upgrade studio** when a newer release is available. The updater waits for active tasks, backs up the database, switches versions and rolls back if health checks fail. Migrate and stop an existing systemd updater before installing the container updater.
-
-## Join the community
-
-Join the **NovelVids · 捷元乐AIGC WeChat group** to discuss AI animation, short dramas, model workflows and open-source deployment.
-
-<p align="center">
-  <a href="docs/images/wechat-group-qr.jpg"><img src="docs/images/wechat-group-qr.jpg" width="320" alt="NovelVids WeChat group QR code, valid before November 29, 2026"></a>
-</p>
-
-<p align="center">
-  Scan with WeChat · <strong>Updated November 22, 2026; valid before November 29.</strong><br>
-  Group QR codes expire after 7 days. If this one has expired, check the latest version of the repository home page.
-</p>
 
 ## NovelVids service
 
@@ -179,14 +166,6 @@ Bring a real creative problem: [report a bug](https://github.com/Anning01/novelv
 Directions for discussion include **asset consistency, reproducible workflows, deployment and recovery, model/skill extensibility and production quality checks**.
 
 If NovelVids helps you, consider a Star, report your experience, or share work and production notes you are authorized to publish.
-
-## Support the project
-
-If NovelVids helps you, consider supporting my work through WeChat Pay or Alipay. Your support helps me keep developing and maintaining the project. Thank you!
-
-| WeChat Pay | Alipay |
-| :---: | :---: |
-| <a href="docs/images/donate-wechat.jpg"><img src="docs/images/donate-wechat.jpg" width="260" alt="WeChat Pay donation QR code"></a> | <a href="docs/images/donate-alipay.jpg"><img src="docs/images/donate-alipay.jpg" width="260" alt="Alipay donation QR code"></a> |
 
 ## License
 

@@ -24,7 +24,7 @@
 </p>
 
 <p align="center">
-  <a href="#快速开始">快速开始</a> · <a href="#加入交流群">加入交流群</a> · <a href="#使用教程">使用教程</a> · <a href="#作品示例">作品示例</a> · <a href="https://shortdramas.xiazq.com">进入商业站</a> · <a href="#本地开发">本地开发</a> · <a href="#开发与社区">参与贡献</a> · <a href="#赞赏支持">赞赏支持</a>
+  <a href="#快速开始">快速开始</a> · <a href="#使用教程">使用教程</a> · <a href="#作品示例">作品示例</a> · <a href="https://shortdramas.xiazq.com">进入商业站</a> · <a href="#本地开发">本地开发</a> · <a href="#开发与社区">参与贡献</a>
 </p>
 
 ## 快速开始
@@ -50,19 +50,6 @@
 已有 Docker Compose 部署在安装目录运行一次 `sh scripts/update/install-docker.sh`，即可启用工作台里的「升级工作台」。支持 Linux Docker 和 Docker Desktop，更新服务自身也运行在容器中，不需要宿主机安装 Python 或 systemd。它沿用现有 Compose 项目、端口覆盖、环境配置和数据目录；目前支持默认 SQLite 部署。安装会重建后端容器以接入更新服务，已有数据和素材保留。更新容器需要管理本项目的 Docker 容器，因此单独挂载 Docker socket；业务容器不挂载该 socket。
 
 收到新版后，由部署管理员点击升级。更新服务先准备镜像、等待任务结束，再备份数据库并切换版本；健康检查失败会恢复上一版。旧的 Linux systemd 更新服务须先停用并迁移，不能与容器更新服务同时管理同一部署。
-
-## 加入交流群
-
-欢迎加入 **捷元乐AIGC · NovelVids 微信交流群**，交流 AI 漫剧、短剧制作、模型使用与开源部署。
-
-<p align="center">
-  <a href="docs/images/wechat-group-qr.jpg"><img src="docs/images/wechat-group-qr.jpg" width="320" alt="捷元乐AIGC NovelVids 微信交流群二维码，2026 年 11 月 29 日前有效"></a>
-</p>
-
-<p align="center">
-  微信扫码入群 · <strong>当前二维码于 2026 年 11 月 22 日更新，11 月 29 日前有效。</strong><br>
-  二维码有效期为 7 天；如已失效，请查看仓库首页的最新版本。
-</p>
 
 ## 捷元乐AIGC服务
 
@@ -181,14 +168,6 @@ npm run dev
 后续重点围绕**资产一致性、可复现工作流、部署恢复、模型与 Skills 扩展、成片质量检查**讨论和推进。
 
 如果 NovelVids 帮到了你，欢迎 Star、反馈使用体验，或分享有权公开的作品与制作过程。
-
-## 赞赏支持
-
-如果这个项目对你有帮助，欢迎通过微信或支付宝赞赏，支持我继续开发和维护捷元乐AIGC。感谢你的支持！
-
-| 微信支付 | 支付宝 |
-| :---: | :---: |
-| <a href="docs/images/donate-wechat.jpg"><img src="docs/images/donate-wechat.jpg" width="260" alt="微信支付收款二维码"></a> | <a href="docs/images/donate-alipay.jpg"><img src="docs/images/donate-alipay.jpg" width="260" alt="支付宝收款二维码"></a> |
 
 ## 许可证
 
