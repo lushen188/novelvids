@@ -204,6 +204,45 @@ async def test_wan3在oss开启时自动迁移历史本地音色并传公网url(
 
 
 @pytest.mark.asyncio
+async def test_seedance在oss开启时本地音色上传oss并传公网url(monkeypatch, tmp_path):
+    audio_dir = tmp_path / "audio-references"
+    audio_dir.mkdir()
+    audio_path = audio_dir / "local.mp3"
+    audio_path.write_bytes(b"voice-bytes")
+    monkeypatch.setattr("services.video.voice_references.settings.MEDIA_PATH", str(tmp_path))
+    uploaded = AsyncMock()
+    fake_oss = type("FakeOSS", (), {"enabled": True, "put_file": uploaded})()
+    monkeypatch.setattr("services.video.voice_references.oss", fake_oss)
+    monkeypatch.setattr(
+        "services.video.voice_references.make_upload_key",
+        lambda team_id, filename: f"uploads/{team_id}/{filename}",
+    )
+    monkeypatch.setattr(
+        "services.video.voice_references.resolve_media_url",
+        lambda raw: f"https://cdn.example.com/{raw}" if raw.startswith("uploads/") else raw,
+    )
+    voice = await AudioReference.create(
+        nickname="本地上传音色", gender="女",
+        audio_url="/media/audio-references/local.mp3", avatar_url="",
+        asset_id="upload-local-oss", source="upload", duration=3, team_id=3,
+    )
+    novel = await Novel.create(name="Seedance OSS 音色项目", author="作者", team_id=3)
+    scene = await _scene(novel)
+
+    references = await resolve_voice_references(
+        scene=scene,
+        novel=novel,
+        subjects=[{"name": "羽宁", "voice_reference_id": voice.id}],
+        capabilities=capabilities_for("seedance_2_5"),
+    )
+
+    assert references[0].url == "https://cdn.example.com/uploads/3/local.mp3"
+    uploaded.assert_awaited_once_with("uploads/3/local.mp3", audio_path.resolve(), "audio/mpeg")
+    await voice.refresh_from_db()
+    assert voice.audio_url == "uploads/3/local.mp3"
+
+
+@pytest.mark.asyncio
 async def test_台词角色漏掉at标注时从分镜绑定资产兜底音色():
     voice = await AudioReference.create(
         nickname="兜底音色", gender="男",

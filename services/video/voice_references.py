@@ -95,7 +95,8 @@ async def _provider_audio_url(
 ) -> str:
     url = resolve_media_url(reference.audio_url) or reference.audio_url
     if url.startswith("/media/"):
-        if not capabilities.supports_audio_data_uri:
+        # 中转视频渠道只接受公网 HTTPS 音频地址；OSS 启用时优先上传取公网 URL，不发 Base64。
+        if oss.enabled or not capabilities.supports_audio_data_uri:
             if not oss.enabled and capabilities.supports_temporary_file_upload:
                 # Wan 3 适配器会在提交前把该本地 data URI 上传到百炼临时存储，
                 # 再以模型绑定的 oss:// URL 调用，不会把 Base64 直接交给模型。
