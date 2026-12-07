@@ -1450,6 +1450,52 @@ async def test_blocking_map_sent_as_image_with_its_actual_number(monkeypatch, tm
     assert tag in parts[0]["text"] and ("机位" in parts[0]["text"] or "camera" in parts[0]["text"])
 
 
+@pytest.mark.asyncio
+async def test_blocking_map_uploads_to_oss_with_content_hash_key_when_oss_enabled(monkeypatch, tmp_path):
+    import hashlib
+    import httpx
+    import json
+    from types import SimpleNamespace
+    from config import settings
+
+    monkeypatch.setattr(settings, "MEDIA_PATH", str(tmp_path))
+    png = b"\x89PNG\r\n\x1a\n" + b"0" * 32
+    local = "/media/blocking-maps/" + hashlib.sha256(png).hexdigest() + ".png"
+    (tmp_path / "blocking-maps").mkdir()
+    (tmp_path / "blocking-maps" / local.rsplit("/", 1)[1]).write_bytes(png)
+
+    async def fake_provider_image(scene, source):
+        return local
+
+    monkeypatch.setattr("services.storyboard.blocking_reference.provider_image", fake_provider_image)
+    fake_oss = SimpleNamespace(enabled=True, put_file=AsyncMock())
+    monkeypatch.setattr("controllers.video.oss", fake_oss)
+    monkeypatch.setattr("controllers.video.resolve_media_url",
+                        lambda raw: f"https://cdn.example.com/{raw}" if raw.startswith("uploads/") else raw)
+    scene, config = await _create_scene_with_config(prompt="门前递窝头", video_model_type="seedance_2_5",
+                                                   api_protocol="volcengine_ark")
+    scene.metadata = {"video_prompt_model": "seedance_2_5", "imported_media": [{"role": "blocking", "url": local}]}
+    await scene.save()
+    monkeypatch.setattr("controllers.video.resolve_assets", AsyncMock(return_value=[]))
+    bodies = []
+    real = httpx.AsyncClient
+    def reply(request):
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, json={"id": "mock", "task_id": "mock"})
+    monkeypatch.setattr(httpx, "AsyncClient", lambda *a, **kw: real(*a, **kw, transport=httpx.MockTransport(reply)))
+
+    await video_controller._submit_generation(
+        VideoGenerateRequest(scene_id=scene.id, model_config_id=config.id, generate_audio=False), team_id=3)
+
+    expected = "uploads/3/blocking-maps/" + hashlib.sha256(png).hexdigest() + ".png"
+    fake_oss.put_file.assert_awaited_once()
+    assert fake_oss.put_file.await_args.args[0] == expected
+    assert fake_oss.put_file.await_args.args[2] == "image/png"
+    parts = bodies[0]["content"]
+    assert [p["image_url"]["url"] for p in parts if p["type"] == "image_url"] == ["https://cdn.example.com/" + expected]
+    assert "@图片1" in parts[0]["text"]
+
+
 # =====================================================================
 # 已完成但成片未入库：自动重下，确保生成成功即可显示
 # =====================================================================

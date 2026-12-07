@@ -8,6 +8,7 @@ from prompts.video import render_voice_reference_instruction
 
 
 import asyncio
+import hashlib
 import logging
 import os
 from datetime import datetime, timezone
@@ -25,7 +26,9 @@ from models.chapter import Chapter
 from models.video import Video
 from schemas.video import VideoGenerateRequest, VideoReferenceMedia
 from services.billing.recorder import billing_recorder
-from services.oss import normalize_media_url, resolve_media_url
+from services.oss import normalize_media_url, oss, resolve_media_url
+from services.cover_derivatives import local_media_path
+from services.image_inputs import MIME_TYPES
 from services.video import get_generator, get_record_model_type
 from services.video.base import VideoProviderError
 from services.video.asset_resolver import (
@@ -473,6 +476,13 @@ class VideoController(CRUDBase[Video, dict, dict]):
         source = blocking_source(scene.id, metadata, scene.prompt_params)
         if source and req.generation_mode == "reference":
             image_url = await provider_image(scene, source)
+            if image_url.startswith("/media/") and oss.enabled:
+                # 中转视频渠道只接受公网 HTTPS 图片；按内容哈希定 key，同一张定位图不重复占用 OSS。
+                path = local_media_path(Path(settings.MEDIA_PATH), image_url)
+                digest = hashlib.sha256(path.read_bytes()).hexdigest()
+                key = f"uploads/{team_id or 0}/blocking-maps/{digest}{path.suffix.lower()}"
+                await oss.put_file(key, path, MIME_TYPES.get(path.suffix.lower(), "image/jpeg"))
+                image_url = resolve_media_url(key) or key
             reference = VideoReferenceMedia(type="image", url=image_url, mention_url=BLOCKING_ID, name=localized_message("空间定位图"))
             references = [item for item in references if item.mention_url != BLOCKING_ID and item.url not in {source, image_url}]
             references.append(reference)
