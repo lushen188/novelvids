@@ -288,6 +288,7 @@ async def test_completed_video_uploads_file_stream_without_reading_entire_video(
     monkeypatch.setattr(services.oss, 'oss', provider)
     monkeypatch.setattr(controller.settings, 'MEDIA_PATH', str(tmp_path))
     monkeypatch.setattr(controller.settings, 'MEDIA_PROCESSING_REMOTE_ENABLED', True)
+    monkeypatch.setattr(controller.settings, 'VIDEO_KEEP_LOCAL', False)
     monkeypatch.setattr(controller.httpx, 'AsyncClient', Client)
     monkeypatch.setattr(controller.video_poster_service, 'extract_file_and_store', AsyncMock(return_value={}))
     monkeypatch.setattr(services.video.duration, 'measure_video_duration', lambda path: 1.0)
@@ -295,6 +296,39 @@ async def test_completed_video_uploads_file_stream_without_reading_entire_video(
     assert uploaded and uploaded[0][1] == 'video/mp4'
     provider.put_bytes.assert_not_called()
     assert not (tmp_path / 'videos/987.mp4').exists()
+
+
+@pytest.mark.asyncio
+async def test_completed_video_keeps_local_file_by_default_without_oss_upload(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    import controllers.video as controller
+    import services.oss
+    import services.video.duration
+    from config import Settings
+    class Response:
+        async def __aenter__(self): return self
+        async def __aexit__(self, *args): pass
+        def raise_for_status(self): pass
+        async def aiter_bytes(self, **kwargs):
+            yield b'x' * 8192
+    class Client(Response):
+        def __init__(self, **kwargs): pass
+        def stream(self, *args, **kwargs): return Response()
+    provider = SimpleNamespace(enabled=True, put_file=AsyncMock(), put_bytes=AsyncMock())
+    monkeypatch.setattr(services.oss, 'oss', provider)
+    monkeypatch.setattr(controller.settings, 'MEDIA_PATH', str(tmp_path))
+    monkeypatch.delenv('VIDEO_KEEP_LOCAL', raising=False)
+    assert Settings().VIDEO_KEEP_LOCAL is True
+    monkeypatch.setattr(controller.settings, 'VIDEO_KEEP_LOCAL', True)
+    monkeypatch.setattr(controller.httpx, 'AsyncClient', Client)
+    monkeypatch.setattr(controller.video_poster_service, 'extract_file_and_store', AsyncMock(return_value={}))
+    monkeypatch.setattr(services.video.duration, 'measure_video_duration', lambda path: 1.0)
+    url, _ = await controller._download_video('https://example.invalid/video.mp4', 988)
+    assert url == '/media/videos/988.mp4'
+    assert (tmp_path / 'videos/988.mp4').read_bytes() == b'x' * 8192
+    provider.put_file.assert_not_called()
+    provider.put_bytes.assert_not_called()
 
 
 @pytest.mark.asyncio

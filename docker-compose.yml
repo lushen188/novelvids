@@ -6,6 +6,7 @@ services:
     environment:
       DATABASE_URL: sqlite:///app/data/novelvids.db
       MEDIA_PATH: /app/media
+      VIDEO_KEEP_LOCAL: ${VIDEO_KEEP_LOCAL:-true}
       DEBUG: "false"
       GENERATE_SCHEMAS: "true"
       NOVELVIDS_ROLE: ${NOVELVIDS_ROLE:-studio}

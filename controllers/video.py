@@ -127,7 +127,7 @@ async def _download_video(remote_url: str, video_id: int, *, keep_local=False) -
     media_url = f"/media/videos/{filename}"
     from services.oss import make_upload_key, oss
 
-    if oss.enabled and not keep_local:
+    if oss.enabled and not keep_local and not settings.VIDEO_KEEP_LOCAL:
         key = make_upload_key(None, f"videos/{filename}")
         await _upload_generated_file(key, Path(local_path), "video/mp4")
         # 落库存 key，读取时由 OUT schema 解析为公共 URL
@@ -148,7 +148,7 @@ async def _download_video(remote_url: str, video_id: int, *, keep_local=False) -
                        duration_source_ref=normalize_media_url(media_url) or media_url)
     except Exception as error:
         logger.warning('Video duration probe unavailable: video_id=%s error_type=%s', video_id, type(error).__name__)
-    if oss.enabled and not keep_local:
+    if oss.enabled and not keep_local and not settings.VIDEO_KEEP_LOCAL:
         os.remove(local_path)
     logger.info("Video downloaded: video_id=%s -> %s", video_id, media_url)
     return media_url, posters

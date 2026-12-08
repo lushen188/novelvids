@@ -120,6 +120,8 @@ class Settings:
     # 媒体文件目录
     MEDIA_PATH = os.getenv("MEDIA_PATH", "./media")
     CHAPTER_EXPORT_PATH = os.getenv("CHAPTER_EXPORT_PATH", "./data/chapter-exports")
+    # 成片留存方式：true=只存服务器本地 /media/videos/，不上传 OSS；false=上传 OSS。
+    VIDEO_KEEP_LOCAL: bool = _env_bool("VIDEO_KEEP_LOCAL", True)
 
     # 时区配置
     TIMEZONE = "Asia/Shanghai"
