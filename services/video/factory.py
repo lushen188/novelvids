@@ -105,4 +105,8 @@ video_generator_factory = VideoGeneratorFactory({
     VideoGenerationModelTypeEnum.wan_3: VideoGeneratorAdapterSpec(
         Wan3Generator, VideoModelTypeEnum.wan
     ),
+    # HappyWan 在拾绘渠道走火山方舟兼容格式（content[] + role），复用 Seedance 适配器。
+    VideoGenerationModelTypeEnum.happywan: VideoGeneratorAdapterSpec(
+        SeedanceGenerator, VideoModelTypeEnum.wan
+    ),
 }, protocol_registry={ImageApiProtocol.unified_video: UnifiedVideoGenerator, ImageApiProtocol.novelvids: UnifiedVideoGenerator})

@@ -15,6 +15,8 @@ from utils.image_protocol import ImageApiProtocol
 
 
 COMMON_RATIOS = ("16:9", "4:3", "1:1", "3:4", "9:16", "21:9", "adaptive")
+# 拾绘 HappyWan 文档仅提供固定比例，没有自适应档位。
+HAPPYWAN_RATIOS = ("16:9", "9:16", "1:1", "4:3", "3:4", "21:9")
 GENERATION_MODES = ("reference", "keyframes")
 
 
@@ -314,6 +316,30 @@ CAPABILITIES: dict[VideoGenerationModelTypeEnum, VideoModelCapabilities] = {
         default_output_format="mp4",
         default_generate_audio=True,
         api_protocol=ImageApiProtocol.dashscope,
+    ),
+    # 拾绘 HappyWan：参考素材生视频 / 文生视频，4–45 秒逐秒可选，
+    # 50 图 / 10 视频 / 10 音频；文档未提供首尾帧模式。
+    VideoGenerationModelTypeEnum.happywan: VideoModelCapabilities(
+        resolutions=("480p", "720p", "1080p"),
+        aspect_ratios=HAPPYWAN_RATIOS,
+        aspect_ratios_by_mode={"reference": HAPPYWAN_RATIOS},
+        output_formats=("mp4",),
+        generation_modes=("reference",),
+        duration_min=4,
+        duration_max=45,
+        supports_auto_duration=False,
+        supports_audio=True,
+        max_reference_images=50,
+        max_reference_videos=10,
+        max_reference_audios=10,
+        reference_video_duration_max=45,
+        reference_video_total_duration_max=45,
+        reference_audio_duration_max=45,
+        reference_audio_total_duration_max=45,
+        reference_audio_duration_min=2,
+        max_request_size_mb=64,
+        default_resolution="720p",
+        default_aspect_ratio="16:9",
     ),
 }
 

@@ -88,6 +88,14 @@ VIDEO_PRICING: dict[str, dict] = {
         "prices": {"480P": 0.0, "720P": 0.0, "1080P": 0.0},
         "video_reference_prices": {"480P": 0.0, "720P": 0.0, "1080P": 0.0},
     },
+    # HappyWan 按秒计费；拾绘刊例因套餐而异（0.12 / 0.18 元/秒），以零价档位初始化，由后台按实际套餐填写。
+    "happywan": {
+        "type": "video",
+        "currency": "CNY",
+        "billing_unit": "second",
+        "prices": {"480p": 0.0, "720p": 0.0, "1080p": 0.0},
+        "video_reference_prices": {"480p": 0.0, "720p": 0.0, "1080p": 0.0},
+    },
 }
 
 # 语音识别模型：按分钟计费（元 / 分钟）

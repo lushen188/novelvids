@@ -117,6 +117,7 @@ const VIDEO_MODEL_PRESETS: Record<VideoGenerationModelType, { baseUrl: string; m
   minimax_h3_autodl: { baseUrl: 'https://autodl.art/api/v1/comfyui', model: 'minimax_h3_zm_u24', protocol: 'autodl' },
   minimax_h3: { baseUrl: 'https://api.minimaxi.com', model: 'MiniMax-H3', protocol: 'minimax' },
   wan_3: { baseUrl: 'https://YOUR_WORKSPACE_ID.cn-beijing.maas.aliyuncs.com', model: 'wan3.0-video', protocol: 'dashscope' },
+  happywan: { baseUrl: 'https://shihui.songjet.cn/api/v3', model: 'happywan-0.12元/s', protocol: 'volcengine_ark' },
 }
 
 const configs = ref<AiModelConfig[]>([])
@@ -310,6 +311,9 @@ const selectedVideoProtocolHint = computed(() => {
   }
   if (form.value.video_model_type === 'wan_3') {
     return tr('请将 YOUR_WORKSPACE_ID 替换为百炼业务空间 ID；提交到 video-synthesis，并从 /api/v1/tasks/{task_id} 查询。')
+  }
+  if (form.value.video_model_type === 'happywan') {
+    return tr('填写拾绘渠道的 /api/v3 地址与 API Key；模型名称填写拾绘模型目录中的 HappyWan 套餐 ID。提交到 /contents/generations/tasks，支持 4–45 秒、50 图 / 10 视频 / 10 音频。')
   }
   return tr('提交到 /contents/generations/tasks，并通过任务 ID 异步查询结果。')
 })

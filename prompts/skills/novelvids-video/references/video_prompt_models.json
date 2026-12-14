@@ -78,5 +78,15 @@
       "万相 3.0"
     ],
     "source": "wan3-pe/SKILL.md"
+  },
+  "happywan": {
+    "skill": "sd25-pe",
+    "aliases": [
+      "HappyWan",
+      "happywan",
+      "happywan-0.12元/s",
+      "happywan-prime-0.18元/秒"
+    ],
+    "source": "https://arkdocs.tos-cn-beijing.volces.com/skills/"
   }
 }

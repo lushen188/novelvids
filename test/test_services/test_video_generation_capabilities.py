@@ -19,6 +19,7 @@ from utils.enums import (
     VideoGenerationModelTypeEnum,
     VideoModelTypeEnum,
 )
+from utils.image_protocol import ImageApiProtocol
 
 
 def test_video_capabilities_public_contract_matches_response_schema():
@@ -114,6 +115,38 @@ def test_video_capabilities_are_model_specific():
     assert wan.duration == -1
 
 
+def test_happywan_follows_shihui_documented_capabilities():
+    capabilities = capabilities_for("happywan")
+    assert capabilities.api_protocol == ImageApiProtocol.volcengine_ark
+    assert capabilities.resolutions == ("480p", "720p", "1080p")
+    assert capabilities.aspect_ratios == ("16:9", "9:16", "1:1", "4:3", "3:4", "21:9")
+    assert (capabilities.duration_min, capabilities.duration_max) == (4, 45)
+    assert (capabilities.max_reference_images, capabilities.max_reference_videos, capabilities.max_reference_audios) == (50, 10, 10)
+    assert capabilities.generation_modes == ("reference",)
+
+    selected = validate_selection(
+        "happywan",
+        generation_mode="reference",
+        resolution="1080p",
+        aspect_ratio="21:9",
+        duration=45,
+        output_format="mp4",
+        generate_audio=True,
+    )
+    assert (selected.resolution, selected.aspect_ratio, selected.duration) == ("1080p", "21:9", 45)
+    for mode, ratio, duration in (("keyframes", "16:9", 10), ("reference", "adaptive", 10), ("reference", "16:9", -1)):
+        with pytest.raises(HTTPException):
+            validate_selection(
+                "happywan",
+                generation_mode=mode,
+                resolution="720p",
+                aspect_ratio=ratio,
+                duration=duration,
+                output_format="mp4",
+                generate_audio=True,
+            )
+
+
 async def _video_config(model_type: str) -> AiModelConfig:
     return await AiModelConfig.create(
         task_type=AiTaskTypeEnum.video.value,
@@ -173,6 +206,7 @@ def test_every_video_model_type_has_capabilities_and_factory_registration():
         ("seedance_2_5_flash", SeedanceGenerator, VideoModelTypeEnum.seedance),
         ("minimax_h3", MiniMaxH3Generator, VideoModelTypeEnum.minimax),
         ("wan_3", Wan3Generator, VideoModelTypeEnum.wan),
+        ("happywan", SeedanceGenerator, VideoModelTypeEnum.wan),
     ],
 )
 async def test_video_factory_selects_adapter_for_every_model_type(
