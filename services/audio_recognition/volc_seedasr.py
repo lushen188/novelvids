@@ -7,9 +7,11 @@ import asyncio
 import base64
 import logging
 import uuid
+from urllib.parse import unquote
 from typing import Any
 import httpx
 
+from services.platform.call_errors import platform_error_text, response_error_body
 from utils.messages import localized_message as msg
 
 logger = logging.getLogger(__name__)
@@ -17,6 +19,10 @@ logger = logging.getLogger(__name__)
 STATUS_SUCCESS = "20000000"
 STATUS_PROCESSING = "20000001"
 STATUS_QUEUED = "20000002"
+
+
+class RecognitionRejected(RuntimeError):
+    """A public diagnostic, safe for the editor to display."""
 
 
 class VolcSeedAsrClient:
@@ -29,12 +35,15 @@ class VolcSeedAsrClient:
         model: str = "volc.seedasr.auc",
         timeout: float = 120.0,
         poll_interval: float = 0.8,
+        *,
+        cat_model: str | None = None,
     ):
         self.api_key = (api_key or "").strip()
         self.base_url = (base_url or "").rstrip("/")
         self.model = model or "volc.seedasr.auc"
         self.timeout = timeout
         self.poll_interval = poll_interval
+        self.cat_model = cat_model
 
     def _parse_keys(self) -> tuple[str, str]:
         """支持 app_id:token、app_id;token 或单一 api_key。"""
@@ -51,10 +60,13 @@ class VolcSeedAsrClient:
         app_id, token = self._parse_keys()
         headers = {
             "Content-Type": "application/json",
+            "Accept-Language": "zh-CN, zh;q=0.9",
             "X-Api-Resource-Id": self.model,
             "X-Api-Request-Id": request_id,
             "X-Api-Sequence": "-1",
         }
+        if self.cat_model:
+            headers["X-Cat-Model"] = self.cat_model
         if app_id:
             headers["X-Api-App-Key"] = app_id
             headers["X-Api-Access-Key"] = token
@@ -62,12 +74,25 @@ class VolcSeedAsrClient:
             headers["X-Api-Key"] = token
         return headers
 
+    def _error(self, response):
+        headers = response.headers
+        message = unquote(headers.get("X-Api-Message", ""))
+        detail = {"code":headers.get("X-Api-Status-Code"), "message":message,
+                  "details":response_error_body(response)}
+        text = platform_error_text(detail, secret=self.api_key, status=response.status_code,
+                                   request_id=headers.get("X-Cat-Request-Id"))
+        for credential in self._parse_keys():
+            if credential:
+                text = text.replace(credential, "[已隐去]")
+        return RecognitionRejected(text)
+
     async def recognize(
         self,
         *,
         audio_bytes: bytes | None = None,
         audio_url: str | None = None,
         format: str = "mp3",
+        enable_speaker_info: bool = False,
     ) -> list[dict[str, Any]]:
         """提交音频并轮询查询识别结果。
 
@@ -91,6 +116,7 @@ class VolcSeedAsrClient:
                 "enable_itn": True,
                 "enable_punc": True,
                 "show_utterances": True,
+                **({"enable_speaker_info": True} if enable_speaker_info else {}),
             },
         }
 
@@ -115,19 +141,12 @@ class VolcSeedAsrClient:
             )
             submit_resp = await client.post(submit_url, json=payload, headers=headers)
             submit_status = submit_resp.headers.get("X-Api-Status-Code") or ""
-            # Status/log IDs are sufficient diagnostics. Response bodies can echo credentials.
-            submit_msg = submit_resp.headers.get("X-Tt-Logid", "")
 
             if submit_resp.status_code >= 400 or (
                 submit_status and submit_status not in (STATUS_SUCCESS, STATUS_PROCESSING, STATUS_QUEUED)
             ):
-                logger.error(
-                    "volc_seedasr_submit_failed status=%s code=%s msg=%s",
-                    submit_resp.status_code,
-                    submit_status,
-                    submit_msg,
-                )
-                raise RuntimeError(msg("提交语音识别任务失败，请检查模型配置"))
+                logger.error("volc_seedasr_submit_rejected http=%d status=%s", submit_resp.status_code, submit_status)
+                raise self._error(submit_resp)
 
             # 2. 轮询结果
             loop = asyncio.get_running_loop()
@@ -145,10 +164,9 @@ class VolcSeedAsrClient:
                 await asyncio.sleep(self.poll_interval)
                 query_resp = await client.post(query_url, json={}, headers=query_headers)
                 status_code = query_resp.headers.get("X-Api-Status-Code") or ""
-                message = query_resp.headers.get("X-Tt-Logid") or ""
 
                 if query_resp.status_code >= 400:
-                    raise RuntimeError(msg("查询语音识别结果 HTTP 异常: {p0}", p0=query_resp.status_code))
+                    raise self._error(query_resp)
 
                 if status_code == STATUS_SUCCESS:
                     data = query_resp.json() if query_resp.text else {}
@@ -165,8 +183,7 @@ class VolcSeedAsrClient:
                     continue
 
                 # 其他非成功状态
-                error_detail = message or status_code
-                logger.error("volc_seedasr_error status=%s msg=%s", status_code, error_detail)
-                raise RuntimeError(msg("语音识别失败，请稍后重试"))
+                logger.error("volc_seedasr_query_rejected status=%s", status_code)
+                raise self._error(query_resp)
 
             raise TimeoutError(msg("语音识别任务超时，请稍后重试"))

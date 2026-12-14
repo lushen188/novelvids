@@ -92,8 +92,11 @@ async def _provider_audio_url(
     capabilities: VideoModelCapabilities,
     *,
     team_id: int | None,
+    cat_media: bool,
 ) -> str:
     url = resolve_media_url(reference.audio_url) or reference.audio_url
+    if cat_media and url.startswith(("/media/", "data:audio/")):
+        return url
     if url.startswith("/media/"):
         # 中转视频渠道只接受公网 HTTPS 音频地址；OSS 启用时优先上传取公网 URL，不发 Base64。
         if oss.enabled or not capabilities.supports_audio_data_uri:
@@ -135,6 +138,7 @@ async def resolve_voice_references(
     novel: Novel,
     subjects: list[dict[str, Any]],
     capabilities: VideoModelCapabilities,
+    cat_media: bool = False,
 ) -> list[ResolvedVoiceReference]:
     """Resolve only voices actually used by this shot, deduplicated by audio asset."""
     assignments: list[tuple[int, str, str]] = []
@@ -285,6 +289,7 @@ async def resolve_voice_references(
                 reference,
                 capabilities,
                 team_id=novel.team_id,
+                cat_media=cat_media or capabilities.api_protocol == "novelvids",
             ),
             source=reference.source,
             duration=reference.duration,

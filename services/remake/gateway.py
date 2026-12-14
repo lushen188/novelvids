@@ -16,7 +16,10 @@ from typing import Any
 
 from openai import AsyncOpenAI
 
+from utils.image_protocol import is_cat_media_model
+from utils.model_limits import output_token_settings
 from services.llm.usage import completion_usage
+from services.platform.call_errors import platform_error_text, response_error_body
 
 MAX_MODEL_VIDEO_BYTES = 35_000_000
 VIDEO_INPUT_FPS = 1.0
@@ -34,10 +37,12 @@ class RemakeVideoAnalysisError(RuntimeError):
         message: str,
         *,
         error_code: str = ANALYSIS_ERROR_CODE,
+        public_model_error: str | None = None,
         usage: dict[str, int] | None = None,
     ) -> None:
         self.error_code = error_code
         self.user_message = message
+        self.public_model_error = public_model_error
         if error_code == ANALYSIS_ERROR_CODE or "（错误代码：" in message:
             display_message = localized_message(message)
         else:
@@ -59,6 +64,7 @@ class RemakeVideoAnalysisGateway:
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.config = config
+        self.platform = is_cat_media_model(config)
         self.client = client or client_factory(
             base_url=str(config.base_url).rstrip("/"),
             api_key=config.api_key,
@@ -206,6 +212,8 @@ class RemakeVideoAnalysisGateway:
         draft: bool = False,
         previous_path: Path | None = None,
         readmission_segment: str | None = None,
+        media_paths: list[Path] | None = None,
+        fallback_media_paths: list[Path] | None = None,
     ) -> dict[str, Any]:
         from contextlib import nullcontext
         from services.creation_agent.skill_execution import current_execution
@@ -224,19 +232,34 @@ class RemakeVideoAnalysisGateway:
                     key=f"capacity:remake:{segment}", defaults={"state": state})
 
             gate = window.admit(max(1, int(self.config.concurrency or 1)), draft=draft,
-                                notify=announce if schema_name == "professional_video_prompt_material" else None)
+                                notify=announce if schema_name in {"professional_video_prompt_material", "frame_sheet_storyboard"} else None)
         async with gate:
             try:
                 return await self._request_one(index=index, path=path, prompt=prompt, schema_name=schema_name,
                     response_schema=response_schema, context=context, include_segment_metadata=include_segment_metadata, draft=draft,
                     **({"previous_path": previous_path} if previous_path is not None else {}),
-                    **({"readmission_segment": readmission_segment} if readmission_segment else {}))
+                    **({"readmission_segment": readmission_segment} if readmission_segment else {}),
+                    **({"media_paths": media_paths} if media_paths is not None else {}))
             except RemakeVideoAnalysisError as exc:
                 if window and provider_pressure(exc):
                     await window.slow_down(15)
+                if fallback_media_paths and exc.error_code == "REMAKE_ANALYSIS_REQUEST_INVALID":
+                    fallback_seg = f"{readmission_segment or index}-frames"
+                    return await self._request_one(
+                        index=index,
+                        path=fallback_media_paths[-1],
+                        prompt=prompt,
+                        schema_name=schema_name,
+                        response_schema=response_schema,
+                        context=context,
+                        include_segment_metadata=include_segment_metadata,
+                        draft=draft,
+                        readmission_segment=fallback_seg,
+                        media_paths=fallback_media_paths,
+                    )
                 raise
 
-    async def _request_one(self, *, index, path, prompt, schema_name, response_schema, context, include_segment_metadata, draft, previous_path=None, readmission_segment=None):
+    async def _request_one(self, *, index, path, prompt, schema_name, response_schema, context, include_segment_metadata, draft, previous_path=None, readmission_segment=None, media_paths=None):
         started_at = self.clock()
         if self.first_request_started_at is None:
             self.first_request_started_at = started_at
@@ -244,30 +267,47 @@ class RemakeVideoAnalysisGateway:
         from utils.prompt_language import task_language
         from services.remake.analysis_capacity import provider_pressure
         from services.creation_agent.skill_execution import current_execution
+        active_paths = list(media_paths) if media_paths is not None else [p for p in (previous_path, path) if p is not None]
         execution = current_execution.get()
         if execution:
-            from pydantic_ai import BinaryContent, VideoUrl
+            from pydantic_ai import BinaryContent, ImageUrl, VideoUrl
             from schemas.agent_workflow import RemakeAssets
             from schemas.remake import RemakeContinuityVerdict, RemakeSpeechEvidence
             audit = schema_name in {'shot_continuity_check', 'shot_speech_evidence'}
             from schemas.remake_motion import shot_contracts
             params = getattr(execution, "params", {})
             RemakeShot, RemakeShortStoryboard = shot_contracts(params)
-            schema = {"short_video_storyboard": RemakeShortStoryboard, "shot_continuity_check": RemakeContinuityVerdict, "shot_speech_evidence": RemakeSpeechEvidence,
-                      "global_key_assets": RemakeAssets}.get(schema_name, RemakeShot)
+            schema = {
+                "short_video_storyboard": RemakeShortStoryboard,
+                "frame_sheet_storyboard": RemakeShortStoryboard,
+                "shot_continuity_check": RemakeContinuityVerdict,
+                "shot_speech_evidence": RemakeSpeechEvidence,
+                "global_key_assets": RemakeAssets,
+            }.get(schema_name, RemakeShot)
             if schema is RemakeAssets:
-                from schemas.agent_workflow import remake_asset_schema
-                schema = remake_asset_schema(getattr(execution, "params", {}))
+                if params.get("remake_context_version", 0) >= 6:
+                    from schemas.remake_strict_assets import build_v6_remake_asset_schema
+                    schema = build_v6_remake_asset_schema(execution.snapshot, execution.language)
+                else:
+                    from schemas.agent_workflow import remake_asset_schema
+                    schema = remake_asset_schema(params)
 
             async def source_media(media_path):
-                if getattr(self.config, "api_protocol", None) == "novelvids":
-                    mime = self._video_mime(media_path)
+                mime = self._media_mime(media_path)
+                if mime.startswith("image/"):
+                    if self.platform:
+                        url = await self._platform_video_url(media_path, execution.params.get("team_id"))
+                        return ImageUrl(url=url, media_type=mime)
+                    data = await asyncio.to_thread(media_path.read_bytes)
+                    return BinaryContent(data=data, media_type=mime)
+                if self.platform:
                     url = await self._platform_video_url(media_path, execution.params.get("team_id"))
                     return VideoUrl(url=url, media_type=mime, vendor_metadata={"fps": VIDEO_INPUT_FPS})
                 data, mime = await asyncio.to_thread(self._read_video, media_path)
                 return BinaryContent(data=data, media_type=mime, vendor_metadata={"fps": VIDEO_INPUT_FPS})
 
-            media = await asyncio.gather(*(source_media(p) for p in (previous_path, path) if p is not None))
+            media = await asyncio.gather(*(source_media(p) for p in active_paths))
+            is_image_input = bool(active_paths) and all(self._media_mime(p).startswith("image/") for p in active_paths)
             from services.model_concurrency import capacity_observer
             from models.agent_operation import AgentOperation
             receipt_segment = readmission_segment or (f"draft-{index}" if draft else index)
@@ -277,7 +317,7 @@ class RemakeVideoAnalysisGateway:
             async def validate_shot(output):
                 from services.remake.storyboards import prepare_remake_prompt
                 catalog = context["assets"]
-                if context_version == 5:
+                if context_version >= 5:
                     catalog = [{"id": ref.asset_id, "name": ref.asset_name, "type": ref.asset_type, "description": ""}
                                for ref in output.asset_refs]
                     if len({item["id"] for item in catalog}) != len(catalog):
@@ -296,7 +336,7 @@ class RemakeVideoAnalysisGateway:
             context_version = getattr(execution, 'params', {}).get('remake_context_version', 0)
             if context_version >= 2 and not audit:
                 extra = identity_instruction(execution.language) if issubclass(schema, RemakeAssets) else continuity_instruction(execution.language)
-            if context_version == 5 and issubclass(schema, RemakeAssets) and execution.params.get("remake_identity_evidence"):
+            if context_version >= 5 and issubclass(schema, RemakeAssets) and execution.params.get("remake_identity_evidence"):
                 from prompts.remake import parallel_identity_instruction
                 extra += "\n" + parallel_identity_instruction(execution.language)
             if issubclass(schema, RemakeAssets) and getattr(execution, "params", {}).get("remake_cast_appearances"):
@@ -308,10 +348,18 @@ class RemakeVideoAnalysisGateway:
             async def validate_batch(output):
                 output.materialize(context["intervals"])
 
-            if schema is RemakeShortStoryboard:
+            if schema_name == "frame_sheet_storyboard":
+                from prompts.remake import frame_sheet_storyboard_instruction
+                ctx_dict = context if isinstance(context, dict) else {}
+                extra = frame_sheet_storyboard_instruction(
+                    execution.language,
+                    has_asr=bool(ctx_dict.get("has_asr")),
+                    has_previous_tail=bool(ctx_dict.get("has_previous_tail")),
+                )
+            elif schema is RemakeShortStoryboard:
                 from prompts.remake import short_storyboard_instruction
                 extra = short_storyboard_instruction(execution.language)
-            if schema in (RemakeShot, RemakeShortStoryboard) and params.get("remake_action_memory"):
+            if schema_name != "frame_sheet_storyboard" and schema in (RemakeShot, RemakeShortStoryboard) and params.get("remake_action_memory"):
                 from prompts.remake import motion_memory_instruction, timeline_instruction
                 instruction = timeline_instruction if params["remake_action_memory"] == "timeline" else motion_memory_instruction
                 extra = instruction(execution.language, batch=schema is RemakeShortStoryboard)
@@ -321,6 +369,13 @@ class RemakeVideoAnalysisGateway:
             if getattr(execution, "params", {}).get("remake_asset_appearances"):
                 from prompts.remake import visual_asset_instruction
                 extra += "\n" + visual_asset_instruction(execution.language, inventory=issubclass(schema, RemakeAssets))
+            if context_version >= 6 and issubclass(schema, RemakeAssets) and is_image_input:
+                from prompts.remake import frame_sheet_assets_instruction
+                ctx_dict = context if isinstance(context, dict) else {}
+                extra += "\n" + frame_sheet_assets_instruction(
+                    execution.language,
+                    has_asr=bool(ctx_dict.get("audio_transcript")),
+                )
             if schema in (RemakeShot, RemakeShortStoryboard) and params.get("remake_shot_limit") and not params.get("remake_action_memory"):
                 from prompts.remake import source_handoff_instruction
                 extra += "\n" + source_handoff_instruction(execution.language)
@@ -366,7 +421,7 @@ class RemakeVideoAnalysisGateway:
                     return recovered
                 self._record_timing(index=index, schema_name=schema_name, started_at=started_at, attempts=1, status='failed', draft=draft)
                 _log_provider_failure(error, model=str(self.config.model), schema_name=schema_name, attempt=1)
-                message, error_code = _provider_failure(error, index=index)
+                message, error_code = _provider_failure(error, index=index, secret=self.config.api_key)
                 if context_version >= 3 and (getattr(error, "status_code", None) == 429
                                              or provider_pressure(_extract_error_detail(error))):
                     # The batch error only names one call. Keep the denial on its exact operation.
@@ -379,7 +434,8 @@ class RemakeVideoAnalysisGateway:
                             "http_status": getattr(error, "status_code", None),
                             "duration_ms": self.timings[-1]["duration_ms"],
                         })
-                raise RemakeVideoAnalysisError(message, error_code=error_code, usage=dict(self.usage)) from None
+                raise RemakeVideoAnalysisError(message, error_code=error_code, usage=dict(self.usage),
+                    public_model_error=message if isinstance(getattr(error,"status_code",None), int) else None) from None
             finally:
                 capacity_observer.reset(observer)
             data = dict(result) if isinstance(result, dict) else result.model_dump()
@@ -387,12 +443,17 @@ class RemakeVideoAnalysisGateway:
                 data.update(shot_index=index, file=path.name)
             self._record_timing(index=index, schema_name=schema_name, started_at=started_at, attempts=1, status='completed', draft=draft)
             return data
-        if getattr(self.config, "api_protocol", None) == "novelvids":
-            self._video_mime(path)
-            url = await self._platform_video_url(path, None)
-            video_input = {"type": "video_url", "video_url": {"url": url, "fps": VIDEO_INPUT_FPS}}
-        else:
-            video_input = await asyncio.to_thread(self._build_video_input, path)
+        media_inputs = []
+        for p in active_paths:
+            mime = self._media_mime(p)
+            if self.platform:
+                url = await self._platform_video_url(p, None)
+                if mime.startswith("image/"):
+                    media_inputs.append({"type": "image_url", "image_url": {"url": url}})
+                else:
+                    media_inputs.append({"type": "video_url", "video_url": {"url": url, "fps": VIDEO_INPUT_FPS}})
+            else:
+                media_inputs.append(await asyncio.to_thread(self._build_media_input, p))
         instruction = render_remake_request(prompt, context=context, index=index,
             schema=response_schema, include_segment_metadata=include_segment_metadata, language=task_language.get() or "zh")
         messages = [
@@ -400,7 +461,7 @@ class RemakeVideoAnalysisGateway:
                 "role": "user",
                 "content": [
                     {"type": "text", "text": instruction},
-                    video_input,
+                    *media_inputs,
                 ],
             }
         ]
@@ -414,9 +475,7 @@ class RemakeVideoAnalysisGateway:
         options = reasoning_parameters(getattr(self.config, 'thinking', None), getattr(self.config, 'reasoning_effort', None))
         if options:
             request['extra_body'] = options
-        from utils.model_limits import DEFAULT_OUTPUT_TOKENS
-        output_limit = getattr(self.config, "max_tokens", None)
-        request["max_tokens"] = output_limit if output_limit is not None else DEFAULT_OUTPUT_TOKENS
+        request.update(output_token_settings(self.config))
 
         attempts = len(self.retry_delays) + 1
         for attempt in range(attempts):
@@ -453,10 +512,11 @@ class RemakeVideoAnalysisGateway:
                         schema_name=schema_name,
                         attempt=attempt + 1,
                     )
-                    message, error_code = _provider_failure(error, index=index)
+                    message, error_code = _provider_failure(error, index=index, secret=self.config.api_key)
                     raise RemakeVideoAnalysisError(
                         message,
                         error_code=error_code,
+                        public_model_error=message if isinstance(getattr(error,"status_code",None), int) else None,
                         usage=dict(self.usage),
                     ) from None
                 await asyncio.sleep(self.retry_delays[attempt])
@@ -495,7 +555,7 @@ class RemakeVideoAnalysisGateway:
             status,
         )
 
-    def _video_mime(self, path: Path) -> str:
+    def _media_mime(self, path: Path) -> str:
         if not path.is_file():
             raise RemakeVideoAnalysisError(
                 localized_message('模型输入视频不存在'),
@@ -507,10 +567,20 @@ class RemakeVideoAnalysisGateway:
                 localized_message('模型输入视频超过 {p1} 字节上限', p1=f'{MAX_MODEL_VIDEO_BYTES}'),
                 error_code="REMAKE_ANALYSIS_MEDIA_TOO_LARGE",
             )
-        return "video/quicktime" if path.suffix.lower() == ".mov" else "video/mp4"
+        suffix = path.suffix.lower()
+        if suffix in {".jpg", ".jpeg"}:
+            return "image/jpeg"
+        if suffix == ".png":
+            return "image/png"
+        if suffix == ".webp":
+            return "image/webp"
+        return "video/quicktime" if suffix == ".mov" else "video/mp4"
+
+    def _video_mime(self, path: Path) -> str:
+        return self._media_mime(path)
 
     def _read_video(self, path: Path) -> tuple[bytes, str]:
-        mime = self._video_mime(path)
+        mime = self._media_mime(path)
         return path.read_bytes(), mime
 
     async def _platform_video_url(self, path: Path, team_id: int | None) -> str:
@@ -520,9 +590,16 @@ class RemakeVideoAnalysisGateway:
             raise RemakeVideoAnalysisError(localized_message("本地捷元乐AIGC的平台密钥尚未配置"))
         return await client.resolve(path)
 
-    def _build_video_input(self, path: Path) -> dict[str, Any]:
+    def _build_media_input(self, path: Path) -> dict[str, Any]:
         data, mime = self._read_video(path)
         encoded = base64.b64encode(data).decode("ascii")
+        if mime.startswith("image/"):
+            return {
+                "type": "image_url",
+                "image_url": {
+                    "url": f"data:{mime};base64,{encoded}",
+                },
+            }
         return {
             "type": "video_url",
             "video_url": {
@@ -530,6 +607,9 @@ class RemakeVideoAnalysisGateway:
                 "fps": VIDEO_INPUT_FPS,
             },
         }
+
+    def _build_video_input(self, path: Path) -> dict[str, Any]:
+        return self._build_media_input(path)
 
     def _add_usage(self, usage: dict[str, int]) -> None:
         for key in ("prompt_tokens", "completion_tokens", "total_tokens", "cache_read_tokens"):
@@ -580,18 +660,24 @@ def _sanitize_error_detail(detail: str) -> str:
     return detail.strip()
 
 
-def _provider_failure(error: Exception, *, index: int) -> tuple[str, str]:
+def _provider_failure(error: Exception, *, index: int, secret: str = "") -> tuple[str, str]:
+    from services.remake.delivered_output import RemakeOutputFormatError
+    if isinstance(error, RemakeOutputFormatError):
+        return str(error), "REMAKE_ANALYSIS_OUTPUT_INVALID"
     status_code = getattr(error, "status_code", None)
-    if status_code == 400:
-        return localized_message('视频分析请求与当前模型能力不兼容'), "REMAKE_ANALYSIS_REQUEST_INVALID"
-    if status_code in {401, 403}:
-        return localized_message('视频分析模型鉴权失败，请检查 API Key、访问白名单及模型权限'), "REMAKE_ANALYSIS_AUTH_FAILED"
-    if status_code == 404:
-        return localized_message('视频分析模型不存在或不可用'), "REMAKE_ANALYSIS_MODEL_NOT_FOUND"
-    if status_code == 429:
-        return localized_message('视频分析模型请求过于频繁，请稍后重试'), "REMAKE_ANALYSIS_RATE_LIMITED"
-    if isinstance(status_code, int) and status_code >= 500:
-        return localized_message('视频分析服务暂时不可用'), "REMAKE_ANALYSIS_PROVIDER_UNAVAILABLE"
+    if isinstance(status_code, int) and status_code >= 400:
+        # Keep the workbench's existing workflow classifications separate from the user message.
+        workflow_codes = {
+            400: "REMAKE_ANALYSIS_REQUEST_INVALID", 401: "REMAKE_ANALYSIS_AUTH_FAILED",
+            403: "REMAKE_ANALYSIS_AUTH_FAILED", 404: "REMAKE_ANALYSIS_MODEL_NOT_FOUND", 429: "REMAKE_ANALYSIS_RATE_LIMITED",
+        }
+        code = workflow_codes.get(status_code, "REMAKE_ANALYSIS_PROVIDER_UNAVAILABLE" if status_code >= 500 else ANALYSIS_ERROR_CODE)
+        body = getattr(error, "body", None)
+        http_response = getattr(error, "response", None)
+        if body is None and http_response is not None:
+            body = response_error_body(http_response)
+        trace = http_response.headers.get("X-Cat-Request-Id") if http_response is not None else None
+        return platform_error_text(body, secret=secret, status=status_code, request_id=trace), code
     error_type = type(error).__name__.lower()
     if "connection" in error_type or "timeout" in error_type:
         return localized_message('无法连接视频分析服务'), "REMAKE_ANALYSIS_CONNECTION_FAILED"

@@ -12,9 +12,11 @@ from typing import Any
 import httpx
 from services.platform.http_contract import check_upstream_response, public_task_error
 
+from services.video.cat_recovery import submission_options
 from services.video.base import BaseVideoGenerator, VideoProviderError
 from services.video.capabilities import capabilities_for
 from services.video.content import prepare_video_content, process_subject_prompt
+from services.video.public_media import native_video_content
 from services.video.provider_http import (
     http_provider_error as _http_provider_error,
     last_frame_url as _last_frame_url,
@@ -99,7 +101,7 @@ class SeedanceGenerator(BaseVideoGenerator):
 
         payload: dict[str, Any] = {
             "model": self.config.model,
-            "content": prepared.items,
+            "content": (await native_video_content(self.config, kwargs.get("team_id"), prepared)).items,
             "duration": int(duration),
             "resolution": resolution,
             "ratio": aspect_ratio,
@@ -140,7 +142,7 @@ class SeedanceGenerator(BaseVideoGenerator):
         # 且同类参考音频 role 只允许一个。400 拒绝不计费，命中这两类可修正的
         # 拒绝时在内存中裁剪请求后原地重试，而不是直接判死。
         audio_trimmed = False
-        async with httpx.AsyncClient(timeout=600) as client:
+        async with httpx.AsyncClient(timeout=600, **submission_options(self.config, kwargs)) as client:
             for _attempt in range(6):
                 try:
                     resp = await client.post(url, headers=headers, json=payload)

@@ -19,15 +19,73 @@ from models.studio_call import StudioCall
 from models.usage_record import ModelUsageRecord
 from schemas.platform_billing import PlatformReceiptOut
 from services.balance import ensure_solvent
-from services.billing.pricing import pixel_receipt_cost, compute_image_cost, compute_input_image_cost, compute_text_cost, compute_video_cost, compute_voice_design_cost
+from services.billing.pricing import (
+    compute_erasure_cost,
+    compute_image_cost,
+    compute_input_image_cost,
+    compute_text_cost,
+    compute_video_cost,
+    compute_voice_design_cost,
+    pixel_receipt_cost,
+)
 
 
 active_model_call = ContextVar("platform_model_call", default=None)
 logger = logging.getLogger(__name__)
+ORPHAN_404_GRACE = timedelta(minutes=10)
+
+
+def _as_utc(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
 
 
 def is_platform_model(config):
-    return config.api_protocol == "novelvids" or (config.model.startswith("nv-") and config.api_key.startswith("nv_"))
+    return getattr(config, "api_protocol", None) == "novelvids" or (
+        (getattr(config, "model", None) or "").startswith("nv-")
+        and (getattr(config, "api_key", None) or "").startswith("nv_")
+    )
+
+
+def _owner_seconds(owner: dict) -> float:
+    """取本次请求的输出时长：顶层 duration 与 video_request.duration 都可能存在。"""
+    for candidate in (owner.get("duration"), (owner.get("video_request") or {}).get("duration")):
+        try:
+            if candidate is not None:
+                return float(candidate)
+        except (TypeError, ValueError):
+            continue
+    return 0.0
+
+
+def estimate_platform_cost(config, billing_type: str, owner: dict) -> Decimal:
+    """提交时的预估金额：写入 pending 记录，供余额预检按「余额 − 在途」判断。
+
+    只对视频/图片做预估（参数在提交时已确定）；文本按 token 计费、提交时无法
+    估准，宁可估 0 也不误伤高频低价调用。结算时 `settle_platform_call` 会用
+    实际金额覆盖这个预估值。
+    """
+    pricing = getattr(config, "pricing", None) if config is not None else None
+    if not isinstance(pricing, dict):
+        return Decimal("0")
+    try:
+        if billing_type == "video":
+            return compute_video_cost(
+                seconds=_owner_seconds(owner),
+                resolution=owner.get("resolution") or (owner.get("video_request") or {}).get("resolution"),
+                pricing=pricing,
+                input_video_seconds=float(owner.get("input_video_seconds") or 0),
+                has_video_reference=bool(owner.get("has_video_reference")),
+                input_image_count=int(owner.get("input_image_count") or 0),
+            )
+        if billing_type == "image":
+            return compute_image_cost(
+                int(owner.get("image_count") or 1), owner.get("clarity"), pricing,
+            ) + compute_input_image_cost(int(owner.get("input_image_count") or 0), pricing)
+    except (TypeError, ValueError):
+        return Decimal("0")
+    return Decimal("0")
 
 
 async def begin_platform_call(config, *, billing_type, task_id=None, video_id=None, message_id=None, request_key=None, attribution=None, task_type=None):
@@ -37,17 +95,24 @@ async def begin_platform_call(config, *, billing_type, task_id=None, video_id=No
         owner = (await Video.get(id=video_id)).metadata
     else:
         owner = task.request_params if task else attribution or {}
-    await ensure_solvent(owner.get("team_id"), owner.get("user_id"))
+    estimated = estimate_platform_cost(config, billing_type, owner)
+    initial_usage = {"estimated_cost": str(estimated)} if estimated > 0 else {}
     async with in_transaction() as db:
+        # 幂等重试必须先查已有调用：那条记录已经在途并计入 pending，
+        # 再按 reserve 校验一次会把重试自己拦掉。
         if request_key:
             existing = await StudioCall.get_or_none(request_key=request_key).using_db(db)
             if existing is not None:
                 return existing
+        # 预检与落库放进同一个写事务并在 ensure_solvent 内对 Team 行加锁（SELECT ... FOR UPDATE），
+        # 保证 PostgreSQL 与 SQLite 下并发批量提交严格串行，且 cost 保持为 0 不污染已入账成本看板。
+        await ensure_solvent(owner.get("team_id"), owner.get("user_id"), reserve=estimated, db=db)
         record = await ModelUsageRecord.create(using_db=db,
             novel_id=owner.get("novel_id", 0), task_type=task.task_type if task else task_type or (4 if billing_type == "video" else 2),
             billing_type=billing_type, ai_task_id=task.id if task else None, video_id=video_id,
             model_config_id=config.id, model_name=config.name, model=config.model,
             cost_source="platform_key", status=2, settlement_status="pending",
+            usage=initial_usage,
             team_id=owner.get("team_id"), user_id=owner.get("user_id"))
         return await StudioCall.create(using_db=db, request_key=request_key or uuid4(), usage_record_id=record.id,
             message_id=message_id, model_config_id=config.id, base_url=config.base_url.rstrip("/"),
@@ -74,7 +139,7 @@ async def capture_platform_response(row, response):
             rejected = await StudioCall.filter(id=row.id, state="pending", platform_request_id=None).using_db(db).update(state="rejected")
             if rejected:
                 await ModelUsageRecord.filter(id=row.usage_record_id).using_db(db).update(
-                    platform_cost=0, local_charge=0, settlement_status="settled", status=4)
+                    cost=0, platform_cost=0, local_charge=0, settlement_status="settled", status=4)
     return None
 
 
@@ -130,6 +195,7 @@ async def finish_model_call(call, *, completed, usage, duration):
             summary_output_tokens=measured.get("output_tokens", 0))
     await ModelUsageRecord.filter(id=row.usage_record_id).update(status=3 if completed else 4, duration_seconds=duration)
     await ModelUsageRecord.filter(id=row.usage_record_id, settlement_status__in=["pending", "review"]).update(usage=measured)
+    await StudioCall.filter(id=row.id, state="pending").update(next_check_at=datetime.now(timezone.utc))
 
 
 async def settle_platform_call(row_id: int, receipt: PlatformReceiptOut) -> None:
@@ -177,6 +243,8 @@ async def settle_platform_call(row_id: int, receipt: PlatformReceiptOut) -> None
                     usage.get("input_video_seconds", 0), usage.get("has_video_reference", False), usage.get("input_image_count", 0))
             elif ledger.billing_type == "voice_design":
                 local_cost = compute_voice_design_cost(usage["seconds"], pricing)
+            elif ledger.billing_type in {"remove_watermark", "remove_subtitles"}:
+                local_cost = compute_erasure_cost(usage["seconds"], pricing, expected_type=ledger.billing_type)
             elif ledger.billing_type == "media_processing":
                 from services.video_enhancement.contract import enhancement_cost
                 local_cost = enhancement_cost(usage.get("seconds"), usage.get("short_side"), usage.get("fps"), pricing)
@@ -197,20 +265,82 @@ async def settle_platform_call(row_id: int, receipt: PlatformReceiptOut) -> None
         await query.update(state="settled" if status == "settled" else "rejected")
 
 
+async def _claim_due_call(row_id: int, now: datetime) -> StudioCall | None:
+    async with in_transaction() as db:
+        locked = await StudioCall.filter(id=row_id, state="pending").using_db(db).select_for_update().first()
+        if locked is None:
+            return None
+        due_at = _as_utc(locked.next_check_at)
+        if due_at is not None and due_at > now:
+            return None
+        await StudioCall.filter(id=row_id, state="pending").using_db(db).update(next_check_at=now + timedelta(seconds=30))
+        return locked
+
+
+async def _resolve_platform_api_key(row: StudioCall) -> str | None:
+    config = await AiModelConfig.get_or_none(id=row.model_config_id)
+    if config is not None and config.base_url.rstrip("/") == row.base_url and config.api_key:
+        return config.api_key
+    from fastapi import HTTPException
+    from models.config import StudioPlatformConnection
+    from services.studio_platform import platform_base_url
+    try:
+        connected_base = platform_base_url().rstrip("/")
+    except HTTPException:
+        connected_base = ""
+    if connected_base and row.base_url == connected_base:
+        conn = await StudioPlatformConnection.get_or_none(id=1)
+        key = conn.api_key if conn and conn.api_key else settings.STUDIO_PLATFORM_API_KEY
+        if key:
+            return key
+    siblings = await AiModelConfig.filter(api_protocol="novelvids").order_by("-is_active", "-id")
+    match = next((item for item in siblings if item.base_url.rstrip("/") == row.base_url and item.api_key), None)
+    return match.api_key if match is not None else None
+
+
+async def _reject_expired_orphan_404(row: StudioCall, now: datetime) -> bool:
+    if row.platform_request_id is not None:
+        return False
+    created_at = _as_utc(row.created_at)
+    if created_at is None or now - created_at < ORPHAN_404_GRACE:
+        return False
+    ledger = await ModelUsageRecord.get_or_none(id=row.usage_record_id)
+    if ledger is None or ledger.status != 4:
+        return False
+    async with in_transaction() as db:
+        rejected = await StudioCall.filter(id=row.id, state="pending", platform_request_id=None).using_db(db).update(state="rejected")
+        if rejected:
+            await ModelUsageRecord.filter(id=row.usage_record_id).using_db(db).update(
+                cost=0, platform_cost=0, local_charge=0, settlement_status="settled",
+            )
+    return True
+
+
 async def reconcile_platform_calls() -> None:
     now = datetime.now(timezone.utc)
-    candidates = await StudioCall.filter(state="pending", next_check_at__lte=now).order_by("next_check_at", "id").limit(50)
+    # 时间判断放在 Python 里统一按 UTC 比较：避免 SQLite 下 Tortoise 按东八区写出的
+    # '+08:00' 文本与 UTC '+00:00' 参数做字典序比较时把新记录延后 8 小时才首次对账。
+    pending_rows = await StudioCall.filter(state="pending")
+    due = sorted(
+        (row for row in pending_rows if row.next_check_at is None or _as_utc(row.next_check_at) <= now),
+        key=lambda r: (_as_utc(r.next_check_at) or datetime.min.replace(tzinfo=timezone.utc), r.id),
+    )[:50]
+    if not due:
+        return
     async with AsyncClient(timeout=15, follow_redirects=False, trust_env=False) as client:
-        for row in candidates:
-            if not await StudioCall.filter(id=row.id, state="pending", next_check_at__lte=now).update(next_check_at=now + timedelta(seconds=30)):
+        for candidate in due:
+            row = await _claim_due_call(candidate.id, now)
+            if row is None:
                 continue
-            config = await AiModelConfig.get_or_none(id=row.model_config_id)
-            if config is None or config.base_url.rstrip("/") != row.base_url:
+            api_key = await _resolve_platform_api_key(row)
+            if not api_key:
                 await ModelUsageRecord.filter(id=row.usage_record_id, settlement_status="pending").update(settlement_status="review")
                 continue
             path = f"/requests/{row.platform_request_id}" if row.platform_request_id else f"/requests?request_key={quote(str(row.request_key), safe='')}"
             try:
-                response = await client.get(row.base_url + path, headers={"Authorization": f"Bearer {config.api_key}"})
+                response = await client.get(row.base_url + path, headers={"Authorization": f"Bearer {api_key}"})
+                if response.status_code == 404 and await _reject_expired_orphan_404(row, now):
+                    continue
                 response.raise_for_status()
                 receipt = PlatformReceiptOut.model_validate(response.json())
                 if row.platform_request_id is None:

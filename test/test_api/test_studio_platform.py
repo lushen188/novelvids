@@ -97,6 +97,17 @@ async def test_synced_model_toggle_keeps_studio_super_admin_boundary(monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_catalog_includes_model_schema_prompt_setting():
+    from services.platform.catalog import model_catalog
+    official = await AiModelConfig.create(name='Remote', task_type=7, is_active=True,
+        base_url='https://model.invalid', api_key='test', model='remote',
+        supports_strict_output=True, schema_in_prompt=True)
+    entry, = await model_catalog()
+    assert entry['id'] == f'nv-{official.id}'
+    assert entry['schema_in_prompt'] is True
+
+
+@pytest.mark.asyncio
 async def test_sync_preserves_local_switch_through_refresh_and_key_rotation(monkeypatch):
     from controllers.config import ai_model_config_controller
     monkeypatch.setattr(settings, 'STUDIO_PLATFORM_BASE_URL', 'https://platform.example')

@@ -19,7 +19,11 @@ from schemas.platform_billing import PlatformAccountOut
 
 
 SYNC_SCOPE = "studio_platform"
-SYNC_TASK_TYPES = {*PUBLIC_KINDS, AiTaskTypeEnum.video_enhancement.value, AiTaskTypeEnum.audio_recognition.value}
+SYNC_TASK_TYPES = {
+    *PUBLIC_KINDS,
+    AiTaskTypeEnum.video_enhancement.value,
+    AiTaskTypeEnum.audio_recognition.value,
+}
 PUBLIC_PROCESSING_FIELDS = set(EnhancementOptions.model_fields) - {"queue_id", "media_base_url", "account_concurrency"}
 
 
@@ -36,6 +40,7 @@ class CatalogModel(BaseModel):
     json_output: bool = False
     text_api: Literal["chat_completions", "responses"] = "chat_completions"
     strict_output: bool = False
+    schema_in_prompt: bool = False
     pricing: dict | None = None
     processing_options: dict | None = None
 
@@ -129,10 +134,11 @@ async def validate_model_activation(row: AiModelConfig) -> None:
     entry = next((entry for entry in catalog.data if entry.id == row.model), None)
     if entry and entry.video_capabilities is not None:
         try:
-            current = platform_video_capabilities(entry.video_capabilities).public_dict()
+            current = platform_video_capabilities(entry.video_capabilities)
+            saved = platform_video_capabilities((row.processing_options or {}).get("video_capabilities"))
         except ValueError:
             raise HTTPException(409, "平台视频能力无效，请重新同步目录") from None
-        if (row.processing_options or {}).get("video_capabilities") != current:
+        if saved != current:
             raise HTTPException(409, "平台视频能力已变更，请重新同步目录")
     elif entry and (row.processing_options or {}).get("video_capabilities"):
         raise HTTPException(409, "平台视频能力已变更，请重新同步目录")
@@ -177,6 +183,17 @@ async def sync_platform_models(replacement: str | None = None) -> dict:
                 await synced.filter(model=entry.id).update(is_active=False, api_key=key)
                 continue
             seen.add(entry.id)
+            if any(task in {AiTaskTypeEnum.watermark_removal.value, AiTaskTypeEnum.subtitle_removal.value} for task in capabilities):
+                from services.billing.pricing import validate_erasure_pricing
+                expected_kind = "remove_watermark" if capabilities[0] == AiTaskTypeEnum.watermark_removal.value else "remove_subtitles"
+                try:
+                    if len(capabilities) != 1:
+                        raise ValueError
+                    validate_erasure_pricing(public_tariff(entry.pricing), expected_type=expected_kind)
+                except ValueError:
+                    unsupported[entry.id] = expected_kind
+                    await synced.filter(model=entry.id).update(is_active=False, api_key=key)
+                    continue
             if AiTaskTypeEnum.voice_design in capabilities:
                 from services.billing.pricing import validate_voice_design_pricing
 
@@ -210,7 +227,7 @@ async def sync_platform_models(replacement: str | None = None) -> dict:
                           base_url=base_url, api_key=key, api_protocol="novelvids", is_active=row.local_enabled if row else True, concurrency=entry.concurrency,
                           image_model_type=entry.image_model_type, video_model_type=entry.video_model_type,
                           supports_tool_calls=entry.tool_calls, supports_json_output=entry.json_output,
-                          supports_strict_output=entry.strict_output, text_api=entry.text_api,
+                          supports_strict_output=entry.strict_output, schema_in_prompt=entry.schema_in_prompt, text_api=entry.text_api,
                           processing_options=processing_options or None)
             raw = entry.pricing or {}
             tariff = public_tariff(raw)
@@ -220,6 +237,9 @@ async def sync_platform_models(replacement: str | None = None) -> dict:
             if row:
                 if entry.video_model_type and tariff.get('type') == 'video' and tariff.get('prices'):
                     # Refresh base rates and tiers together; keep locally configured markups.
+                    local = row.pricing or {}
+                    values['pricing'] = {**tariff, **{key: local[key] for key in ('discount', 'discount_description') if key in local}}
+                elif tariff.get('type') in {'remove_watermark', 'remove_subtitles'}:
                     local = row.pricing or {}
                     values['pricing'] = {**tariff, **{key: local[key] for key in ('discount', 'discount_description') if key in local}}
                 row.update_from_dict(values)

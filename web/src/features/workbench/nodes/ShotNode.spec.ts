@@ -2,7 +2,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
 import { expect, it, vi } from 'vitest'
 import { api } from '@/api'
-import type { Scene } from '@/types'
+import type { Scene, VideoGenerationModel } from '@/types'
 import { useWorkbenchStore } from '../store/workbenchStore'
 import WorkbenchPromptEditorPanel from '../components/WorkbenchPromptEditorPanel.vue'
 import { TaskStatusEnum } from '@/types'
@@ -183,4 +183,112 @@ it.each(['light', 'dark'])('switches the editable prompt and binds a generated s
   } finally {
     wrapper.unmount(); vi.restoreAllMocks(); delete document.documentElement.dataset.appTheme
   }
+})
+
+
+it('creates the next shot with the selected model, model-specific resolution, ratio and duration after reload', async () => {
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const registry = createWorkbenchPromptActionRegistry()
+  const scene: Scene = { id: 40, chapter_id: 1, sequence: 1, duration: 5, prompt: '上一张卡的提示词',
+    created_at: '', updated_at: '', metadata: { workbench: { firstFrameUrl: '/frame.png' } } }
+  const caps = { resolutions: ['768P', '2K'], default_resolution: '768P', aspect_ratios: ['1:1', '9:16'],
+    aspect_ratios_by_mode: {}, default_aspect_ratio: '9:16', generation_modes: ['reference'],
+    duration_min: 4, duration_max: 12, output_formats: ['mp4'], default_output_format: 'mp4' }
+  const models = [7, 8].map(config_id => ({ config_id, name: '视频模型', capabilities: caps })) as VideoGenerationModel[]
+  const wrapper = mount(ShotNode, { props: { id: 'shot-40', type: 'shot', data: { scene, videoModelOptions: models } } as never,
+    global: { plugins: [pinia], provide: { [workbenchPromptActionRegistryKey as symbol]: registry },
+      stubs: { WorkbenchNodeFrame: frameStub, WorkbenchVideoMedia: videoStub } } })
+  const [model, params] = registry.actions.get('shot-40')![0]!.controls!
+  model!.updateModelValue(8)
+  params!.events!['update:duration']!(9)
+  params!.events!['update:aspectRatio']!('1:1')
+  params!.events!['update:resolution']!('2K')
+  wrapper.unmount()
+  const fresh = useWorkbenchStore(createPinia())
+  fresh.videoModelOptions = models
+  const create = vi.spyOn(api, 'createScene').mockResolvedValue({ code: 0, message: '', data: scene })
+  await fresh.addShot()
+  const draft = create.mock.lastCall![0]
+  expect(draft).toMatchObject({ prompt: '', duration: 9, metadata: {
+    workbench: { modelType: 8, aspectRatio: '1:1', resolution: '2K' },
+  } })
+  expect(draft.metadata?.workbench).not.toHaveProperty('firstFrameUrl')
+})
+
+it('avoids duplicating materialized storyboard sheet mentions and exposes connected shot videos as reference_video', () => {
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const store = useWorkbenchStore()
+  const sheetSyntax = '@{参考图片:novelvids%3Astoryboard-sheet}'
+  const video: Scene = { id: 1, chapter_id: 10, sequence: 1, duration: 5, created_at: '', updated_at: '' }
+  const target: Scene = {
+    id: 2,
+    chapter_id: 10,
+    sequence: 2,
+    duration: 5,
+    prompt: `${sheetSyntax} 跟拍`,
+    metadata: {
+      storyboard_sheet: { image_url: '/media/sheet-2.png', status: 'completed' },
+      video_reference_media: [
+        { type: 'image', url: '/media/sheet-2.png', mention_url: 'novelvids:storyboard-sheet', name: '逐镜线稿故事版' },
+        { type: 'video', url: '/media/videos/shot1.mp4', mention_url: '/media/videos/shot1.mp4', name: '镜头 01', duration: 5 },
+      ],
+    },
+    created_at: '',
+    updated_at: '',
+  }
+  store.chapter = { id: 10, novel_id: 1, number: 1, name: '第一章', content: '', created_at: '', updated_at: '' }
+  store.scenes = [video, target]
+  store.videos = {
+    1: [{ id: 501, scene_id: 1, model_type: 1, status: TaskStatusEnum.COMPLETED, url: '/media/videos/shot1.mp4', metadata: { duration: 5 }, created_at: '', updated_at: '' }],
+    2: [],
+  }
+  store.rebuildGraph()
+
+  const wrapper = mount(ShotNode, {
+    props: {
+      id: 'shot-2',
+      type: 'shot',
+      selected: false,
+      connectable: true,
+      data: {
+        scene: target,
+        videos: [],
+        videoModelOptions: [],
+        prompt_editor_open: true,
+        prompt_editor: { editorKey: 'shot_prompt', nodeKind: 'shot', fieldKey: 'prompt', label: '视频 Prompt', referenceLimits: {} },
+      },
+    } as never,
+    global: {
+      plugins: [pinia],
+      stubs: { WorkbenchNodeFrame: frameStub, WorkbenchVideoMedia: videoStub, WorkbenchPromptEditorPanel: true },
+    },
+  })
+
+  const mentions = wrapper.getComponent(WorkbenchPromptEditorPanel).props('mentions') as Array<{
+    nodeKey: string
+    mode: string
+    syntax?: string
+    connectionKey?: string
+  }>
+  expect(mentions.filter(item => item.mode === 'reference_image')).toEqual([
+    expect.objectContaining({
+      nodeKey: 'scene-ref-sheet-2',
+      connectionKey: 'scene-ref-edge-scene-ref-sheet-2-shot-2',
+      syntax: sheetSyntax,
+      mode: 'reference_image',
+    }),
+  ])
+  expect(mentions.filter(item => item.mode === 'reference_video')).toEqual([
+    expect.objectContaining({
+      nodeKey: 'shot-1',
+      syntax: '@{参考视频:%2Fmedia%2Fvideos%2Fshot1.mp4}',
+      mode: 'reference_video',
+    }),
+  ])
+  expect(wrapper.get('header').text()).toContain('图片 1/9')
+  expect(wrapper.get('header').text()).toContain('视频 1/3')
+  expect(wrapper.findComponent({ name: 'StoryboardSheetCard' }).exists()).toBe(false)
+  wrapper.unmount()
 })

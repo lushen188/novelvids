@@ -9,9 +9,11 @@ from urllib.parse import quote, urlsplit
 import httpx
 from services.platform.http_contract import check_upstream_response, public_task_error
 
+from services.video.cat_recovery import submission_options
 from services.video.base import BaseVideoGenerator, VideoProviderError
 from services.video.capabilities import capabilities_for, validate_selection
 from services.video.content import prepare_video_content
+from services.video.public_media import native_video_content
 from services.video.provider_http import public_provider_error, request_id, safe_endpoint, structured_video_error
 from utils.enums import TaskStatusEnum
 
@@ -32,10 +34,10 @@ def _workflow_endpoint(base_url: str) -> str:
 
 
 class AutoDLVideoGenerator(BaseVideoGenerator):
-    async def _request(self, method: str, url: str, payload: dict | None = None) -> tuple[dict, dict[str, str]]:
+    async def _request(self, method: str, url: str, payload: dict | None = None, **client_options) -> tuple[dict, dict[str, str]]:
         headers = {"Authorization": self.config.api_key, "Content-Type": "application/json"}
         try:
-            async with httpx.AsyncClient(timeout=30) as client:
+            async with httpx.AsyncClient(timeout=30, **client_options) as client:
                 response = await client.request(method, url, headers=headers, json=payload)
         except httpx.HTTPError as exc:
             raise AutoDLGenerationError("AutoDL 视频接口网络请求失败") from exc
@@ -94,21 +96,24 @@ class AutoDLVideoGenerator(BaseVideoGenerator):
             "prompt": prepared.prompt, "duration": selection.duration,
             "resolution": selection.resolution + ratio_suffix[selection.aspect_ratio],
         }
+        # The native workflow also requires an image for text-only submissions.
+        if not prepared.reference_image_count:
+            prepared.items.append({"type": "image_url", "image_url": {
+                "url": "https://codewithgpu.ks3-cn-beijing.ksyuncs.com/comfyui_api/blank/blank.png"}})
+        prepared = await native_video_content(self.config, kwargs.get("team_id"), prepared)
         for kind, field in (("image", "ref_image"), ("audio", "ref_audio")):
             urls = [item[f"{kind}_url"]["url"] for item in prepared.items if item["type"] == f"{kind}_url"]
             for index, url in enumerate(urls):
                 if urlsplit(url).scheme not in {"http", "https"} or not urlsplit(url).hostname:
                     raise AutoDLGenerationError("AutoDL 参考素材需要可访问的 HTTP(S) URL")
                 payload[f"{field}_{index}"] = url
-        # 与已跑通示例一致：无图时使用工作流的空白图。
-        payload.setdefault("ref_image_0", "https://codewithgpu.ks3-cn-beijing.ksyuncs.com/comfyui_api/blank/blank.png")
         url = f"{_workflow_endpoint(self.config.base_url)}/{quote(self.config.model, safe='')}"
         logger.info(
             "autodl_submit endpoint=%s images=%d audios=%d duration=%s resolution=%s",
             safe_endpoint(url), prepared.reference_image_count, prepared.reference_audio_count,
             selection.duration, payload["resolution"],
         )
-        data, _ = await self._request("POST", url, payload)
+        data, _ = await self._request("POST", url, payload, **submission_options(self.config, kwargs))
         task_id = data.get("task_id")
         if not isinstance(task_id, str) or not task_id.strip():
             raise AutoDLGenerationError("AutoDL 未返回任务 ID")

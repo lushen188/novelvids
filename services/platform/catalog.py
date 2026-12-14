@@ -15,6 +15,8 @@ PUBLIC_KINDS = {
     AiTaskTypeEnum.screenplay: "text",
     AiTaskTypeEnum.prompt_optimization: "text",
     AiTaskTypeEnum.voice_design: "voice_design",
+    AiTaskTypeEnum.watermark_removal: "remove_watermark",
+    AiTaskTypeEnum.subtitle_removal: "remove_subtitles",
 }
 
 
@@ -27,10 +29,12 @@ def public_tariff(raw):
         "input_price_per_1m","cache_input_price_per_1m","output_price_per_1m","price_per_minute","price_per_second","discount"
     } and number(v)}
     data["currency"] = "CNY"
-    if raw.get("type") in {"text", "image", "video", "asr", "media_processing", "voice_design"}:
+    if raw.get("type") in {"text", "image", "video", "asr", "media_processing", "voice_design", "remove_watermark", "remove_subtitles"}:
         data["type"] = raw["type"]
     if raw.get("billing_unit") in {"token", "second", "per_video", "minute", "pixel_tier"}:
         data["billing_unit"] = raw["billing_unit"]
+    if raw.get("reference_video_rounding") == "nearest_second":
+        data["reference_video_rounding"] = "nearest_second"
     for k in ("prices","video_reference_prices"):
         if isinstance(raw.get(k), dict):
             data[k] = {str(tier):v for tier,v in raw[k].items() if number(v)}
@@ -44,7 +48,7 @@ def public_tariff(raw):
 
 async def model_catalog():
     rows = await AiModelConfig.filter(scope="official", team_id__isnull=True, is_active=True).exclude(api_protocol="novelvids").order_by("id").values(
-        "id","name","created_at","image_model_type","video_model_type","api_protocol","task_type","task_types","pricing","supports_tool_calls","supports_json_output","supports_strict_output")
+        "id","name","created_at","image_model_type","video_model_type","api_protocol","task_type","task_types","pricing","supports_tool_calls","supports_json_output","supports_strict_output","schema_in_prompt")
     models = []
     for row in rows:
         task_types = row["task_types"] or [row["task_type"]]
@@ -59,6 +63,6 @@ async def model_catalog():
             "reference_image_urls": bool(row["image_model_type"] and row["api_protocol"] in {"volcengine_ark", "openrouter_compatible"}),
             "pricing": public_tariff(row["pricing"]), "tool_calls": row["supports_tool_calls"],
             "json_output": row["supports_json_output"],
-            "strict_output": row["supports_strict_output"],
+            "strict_output": row["supports_strict_output"], "schema_in_prompt": row["schema_in_prompt"],
         })
     return models

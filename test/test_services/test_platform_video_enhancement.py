@@ -38,9 +38,15 @@ async def platform_export():
     return task, export, config
 
 
+MEDIA_REF = 'https://cat-media.invalid/studio-temporary/v1/1/0123456789abcdef0123456789abcdef.mp4'
+
+
 def route_http(monkeypatch, respond):
     original = httpx.AsyncClient
     monkeypatch.setattr(httpx, 'AsyncClient', lambda **kw: original(**kw, transport=httpx.MockTransport(respond)))
+    resolve = AsyncMock(return_value=MEDIA_REF)
+    monkeypatch.setattr('services.oss.studio_client.studio_client', lambda *args, **kw: SimpleNamespace(resolve=resolve))
+    return resolve
 
 
 @pytest.mark.asyncio
@@ -78,6 +84,24 @@ async def test_private_export_upload_uses_platform_lease_without_public_copy(tmp
         await client.upload(path, max_bytes=1)
 
 
+async def test_manually_configured_cat_enhancement_uses_upload_ticket(monkeypatch):
+    monkeypatch.setattr(settings, "STUDIO_PLATFORM_BASE_URL", "https://cat.example/v1")
+    config = SimpleNamespace(api_protocol="volcengine_mediakit", model="enhance-video-generative",
+                             api_key="nv_fixture", base_url="https://cat.example/v1/api/v1/tools/enhance-video-generative")
+    source = "https://cdn.example/input.mp4"
+    resolve = AsyncMock(return_value=MEDIA_REF)
+    monkeypatch.setattr("services.oss.studio_client.studio_client", lambda *args, **kw: SimpleNamespace(resolve=resolve))
+    def respond(request):
+        assert request.url.path == "/v1/api/v1/tools/enhance-video-generative"
+        assert request.headers["X-Cat-Model"] == config.model
+        assert json.loads(request.content)["video_url"] == MEDIA_REF
+        return httpx.Response(200, json={"success":True,"task_id":"processing"})
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        client = MediaKitClient.for_snapshot(vars(config), config, http=http)
+        assert await client.submit(source, "attempt") == "processing"
+    resolve.assert_awaited_once_with(source)
+
+
 @pytest.mark.asyncio
 async def test_remote_submission_replay_and_restart_never_submit_twice(monkeypatch):
     task, export, config = await platform_export()
@@ -87,15 +111,16 @@ async def test_remote_submission_replay_and_restart_never_submit_twice(monkeypat
         assert request.url.path == '/v1/api/v1/tools/enhance-video-generative'
         assert request.headers['X-Cat-Model'] == 'nv-13'
         assert request.headers['Idempotency-Key'] == str(request_key(task.id))
-        assert json.loads(request.content) == {'video_url': export.source_media_ref,
+        assert json.loads(request.content) == {'video_url': MEDIA_REF,
             'resolution': '1080p', 'client_token': export.identity_key}
         return httpx.Response(200, headers={'X-Cat-Request-Id': str(public_id)},
             json={'success': True, 'task_id': 'remote-task'})
-    route_http(monkeypatch, respond)
+    resolve = route_http(monkeypatch, respond)
     for _ in range(2):
         with pytest.raises(WaitingForMedia):
             await EnhanceExportHandler().execute(task.request_params)
     assert len(seen) == 1
+    resolve.assert_awaited_once_with(export.source_media_ref)
     await export.refresh_from_db()
     assert export.provider_task_id == 'remote-task'
     assert await recover_export(task) is False  # Only enhance_export operations are recoverable.
@@ -112,11 +137,12 @@ async def test_remote_submission_replay_and_restart_never_submit_twice(monkeypat
 @pytest.mark.parametrize('status,definite', [(402, True), (429, True), (500, False)])
 async def test_platform_submission_errors_are_safe_and_preserve_uncertainty(monkeypatch, status, definite):
     task, export, _ = await platform_export()
-    route_http(monkeypatch, lambda _: httpx.Response(status, json={'error': 'nv_secret https://private/?signed=private'}))
+    route_http(monkeypatch, lambda _: httpx.Response(status, json={'error': '输入的原片为 53.4 MB，最多 50 MB。 nv_secret https://private/?signed=private'}))
     with pytest.raises(MediaKitError) as error:
         await EnhanceExportHandler().execute(task.request_params)
     assert error.value.definite_rejection is definite
     assert 'nv_secret' not in str(error.value) and 'signed=private' not in str(error.value)
+    assert '输入的原片为 53.4 MB，最多 50 MB。' in str(error.value)
     await export.refresh_from_db()
     assert export.submission_slot is (not definite)
     if status in {402, 429}:
@@ -233,3 +259,22 @@ async def test_local_admission_failure_releases_slot_without_sending(monkeypatch
     assert failure.value.definite_rejection
     await export.refresh_from_db()
     assert not export.submission_slot
+
+
+@pytest.mark.asyncio
+async def test_failed_enhancement_persists_original_reason_for_the_workbench(monkeypatch):
+    task, export, _ = await platform_export()
+    export.provider_task_id = "remote-task"
+    export.submission_slot = True
+    await export.save()
+    reason = "原片分辨率 288 × 480，小于 320 × 480。"
+    def respond(request):
+        assert request.method == "GET" and request.url.path.endswith("/api/v1/tasks/remote-task")
+        return httpx.Response(200, headers={"X-Cat-Request-Id":"cat-diagnostic"},
+            json={"success":True,"task_id":"remote-task","status":"failed","error":{"code":"NEW_INPUT_RULE","message":reason}})
+    route_http(monkeypatch, respond)
+    await collect_export(export)
+    await task.refresh_from_db()
+    await export.refresh_from_db()
+    assert reason in task.error_message and "cat-diagnostic" in task.error_message
+    assert export.provider_result["error_message"] == task.error_message and not export.submission_slot

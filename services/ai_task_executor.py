@@ -60,6 +60,8 @@ EXECUTOR_TASK_TYPES = (
     AiTaskTypeEnum.project_analysis,
     AiTaskTypeEnum.remake_decomposition,
     AiTaskTypeEnum.creation_agent,
+    AiTaskTypeEnum.watermark_removal,
+    AiTaskTypeEnum.subtitle_removal,
 )
 
 
@@ -409,6 +411,12 @@ class AiTaskExecutor:
                 "服务重启导致任务中断，请重新发起",
                 record_usage=task.task_type == AiTaskTypeEnum.creation_agent.value,
             )
+            if task.task_type in {AiTaskTypeEnum.watermark_removal.value, AiTaskTypeEnum.subtitle_removal.value}:
+                from models.video_erasure import VideoErasureTask
+                await VideoErasureTask.filter(
+                    ai_task_id=task.id,
+                    status__in=[TaskStatusEnum.queued.value, TaskStatusEnum.pending.value, TaskStatusEnum.running.value],
+                ).update(status=TaskStatusEnum.failed.value, stage="failed", error_message="服务重启导致任务中断，请重新发起")
 
     async def _fail(
         self,
@@ -433,6 +441,14 @@ class AiTaskExecutor:
                 finished_at=datetime.now(timezone.utc), updated_at=datetime.now(timezone.utc))
         task.finished_at = datetime.now(timezone.utc)
         update_fields = ["status", "error_message", "finished_at", "updated_at", "stage"]
+        public_reason = getattr(error, "public_model_error", None)
+        if public_reason or "public_model_error" in (task.response_data or {}):
+            # Only display reasons extracted at the provider boundary; older errors may include debug payloads.
+            task.response_data = dict(task.response_data or {})
+            task.response_data.pop("public_model_error", None)
+            if public_reason:
+                task.response_data["public_model_error"] = public_reason
+            update_fields.append("response_data")
         if task.stage is not None and task.stage != "needs_review":
             task.stage = "failed"
             update_fields.append("stage")

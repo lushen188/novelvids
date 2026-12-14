@@ -279,7 +279,7 @@ async def test_gateway_does_not_retry_provider_4xx_and_logs_only_safe_metadata(
         body = {
             "error": {
                 "code": "InvalidParameter",
-                "message": "secret-key-that-must-not-leak provider payload",
+                "message": "参考视频总时长为 16.44 秒，最长 15 秒。 secret-key-that-must-not-leak",
             }
         }
 
@@ -299,7 +299,8 @@ async def test_gateway_does_not_retry_provider_4xx_and_logs_only_safe_metadata(
 
     assert len(client.endpoint.requests) == 1
     assert raised.value.error_code == "REMAKE_ANALYSIS_REQUEST_INVALID"
-    assert "当前模型能力不兼容" in str(raised.value)
+    assert "参考视频总时长为 16.44 秒，最长 15 秒。" in str(raised.value)
+    assert "secret-key-that-must-not-leak" not in str(raised.value)
     assert "status=400" in caplog.text
     assert "code=InvalidParameter" in caplog.text
     assert "request_id=request-safe-id" in caplog.text
@@ -436,7 +437,10 @@ async def test_skill_video_still_checks_size_before_model_call(tmp_path, monkeyp
 
 
 @pytest.mark.asyncio
-async def test_studio_remake_sends_media_link_with_sampling_rate(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("api_protocol", "model_id"), [
+    ("novelvids", "nv-9"), ("openai_compatible", "nv-9"), ("openai_compatible", "catalog-alias"),
+])
+async def test_studio_remake_sends_media_link_with_sampling_rate(tmp_path, monkeypatch, api_protocol, model_id):
     from unittest.mock import AsyncMock
     from services.creation_agent.skill_execution import current_execution, _audit_messages
     from pydantic_ai.messages import ModelRequest, UserPromptPart
@@ -445,10 +449,11 @@ async def test_studio_remake_sends_media_link_with_sampling_rate(tmp_path, monke
 
     video = tmp_path / "source.mp4"
     video.write_bytes(b"test video")
-    url = "https://bucket.oss-cn-beijing.aliyuncs.com/studio-temporary/v1/test.mp4?signature=test"
+    url = "https://cat-media.invalid/studio-temporary/v1/1/" + "1" * 32 + ".mp4"
     upload = AsyncMock(return_value=url)
     monkeypatch.setattr("services.oss.studio_client.studio_client", lambda *args, **kwargs: SimpleNamespace(resolve=upload))
-    config = _config(api_protocol="novelvids", model="nv-9", api_key="nv_test")
+    monkeypatch.setattr("config.settings.STUDIO_PLATFORM_BASE_URL", "https://example.test/v1")
+    config = _config(api_protocol=api_protocol, model=model_id, api_key="nv_test", max_tokens=None)
     client = _Client([_completion({'characters': [], 'scenes': [], 'objects': []})])
     gateway = RemakeVideoAnalysisGateway(config, client=client)
     execution = SimpleNamespace(params={'team_id': 1}, generate=AsyncMock(return_value=RemakeAssets(characters=[], scenes=[], objects=[])))
@@ -462,8 +467,9 @@ async def test_studio_remake_sends_media_link_with_sampling_rate(tmp_path, monke
     item = execution.generate.call_args.kwargs['media'][0]
     expected = {'type':'video_url', 'video_url':{'url':url,'fps':1.0}}
     assert await UsagePreservingChatModel._map_video_url_item(None, item) == expected
-    assert 'signature=test' not in str(_audit_messages([ModelRequest(parts=[UserPromptPart([item])])]))
+    assert url not in str(_audit_messages([ModelRequest(parts=[UserPromptPart([item])])]))
     await gateway.analyze_one(**args)
+    assert 'max_tokens' not in client.endpoint.requests[0]
     assert client.endpoint.requests[0]['messages'][0]['content'][1] == expected
 
 

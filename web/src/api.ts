@@ -6,7 +6,7 @@ import type { ProjectOverview, RegisterInput } from './types'
 import type { BillingStatement, BillingStatementFilters, BillingStatementParties } from './types'
 import { diagnosticScope, recordRequestFailure, diagnosticReport, type DiagnosticEntry } from '@/shared/diagnostics'
 import { downloadFile, saveBlob } from '@/shared/downloadFile'
-import type { AiModelConfig, AiTask, AllEnums, Asset, AssetActiveGeneration, AssetGenerationRecord, AssetMergeResult, AssetReferencePromptPreview, AssetVariant, AudioReference, AuthMe, AuthStatus, BillingProject, BillingProjectDetail, BillingRecord, BillingSummary, Chapter, DigitalHuman, GeneralConfig, GenerationCapabilities, ImageGenerationModel, InviteItem, MemberItem, Novel, NovelMeta, PaginationResponse, RechargeOrder, RechargeOrderDetail, RechargeOrderItem, RemakeCapabilities, RemakeHistoryEpisode, RemakeHistoryProject, RemakeProgressSnapshot, RemakeProjectCreate, RemakeProjectCreateResult, RemakeUpload, Scene, SingleResponse, StoryboardStrategy, TeamItem, TeamRole, UploadPolicy, UploadResult, UserItem, UserStats, Video, VideoGenerationModel, VideoGenerationOptions, VideoMergeResult, VideoReferenceMedia, VisualStyleItem, WorkbenchBootstrap, WorkbenchCapabilities } from './types'
+import type { AiModelConfig, AiTask, AllEnums, Asset, AssetActiveGeneration, AssetGenerationRecord, AssetMergeResult, AssetReferencePromptPreview, AssetVariant, AudioReference, AuthMe, AuthStatus, BillingProject, BillingProjectDetail, BillingRecord, BillingSummary, Chapter, DigitalHuman, ErasureCapabilities, ErasureHistoryEpisode, ErasureHistoryProject, ErasureKind, ErasureTaskCreatePayload, ErasureTaskItem, ErasureUploadResult, GeneralConfig, GenerationCapabilities, ImageGenerationModel, InviteItem, MemberItem, Novel, NovelMeta, PaginationResponse, RechargeOrder, RechargeOrderDetail, RechargeOrderItem, RemakeCapabilities, RemakeHistoryEpisode, RemakeHistoryProject, RemakeProgressSnapshot, RemakeProjectCreate, RemakeProjectCreateResult, RemakeUpload, Scene, SingleResponse, StoryboardStrategy, TeamItem, TeamRole, UploadPolicy, UploadResult, UserItem, UserStats, Video, VideoGenerationModel, VideoGenerationOptions, VideoMergeResult, VideoReferenceMedia, VisualStyleItem, WorkbenchBootstrap, WorkbenchCapabilities } from './types'
 
 // API 基地址：默认同源相对路径；分离部署时打包传入 VITE_API_BASE（后端根地址，不含 /api）
 // 例：VITE_API_BASE=https://api.example.com npm run build
@@ -248,7 +248,7 @@ async function streamRemakeProgress(
 export const api = {
   applyVideoDefaults: (id: number, chapterId: number, settings: import('./types').VideoDefaults, remember: boolean) => request<SingleResponse<{ settings: import('./types').VideoDefaults; scene_count: number; remembered: boolean }>>(`/novel/${id}/video-defaults`, { method: 'POST', body: JSON.stringify({ chapter_id: chapterId, settings, remember }) }),
   projectOverview: () => request<SingleResponse<ProjectOverview>>('/novel/overview'),
-  remakeCapabilities: () => request<SingleResponse<RemakeCapabilities>>('/remake/capabilities'),
+  remakeCapabilities: (novelId?: number) => request<SingleResponse<RemakeCapabilities>>(`/remake/capabilities${qs({ novel_id: novelId })}`),
   async uploadRemakeVideo(file: File, onProgress?: (percent: number) => void): Promise<RemakeUpload> {
     const policyResponse = await request<SingleResponse<{
       direct: boolean
@@ -304,7 +304,9 @@ export const api = {
   createRemakeProject: (data: RemakeProjectCreate) => request<SingleResponse<RemakeProjectCreateResult>>('/remake/projects', { method: 'POST', body: JSON.stringify(data) }),
   remakeProjectProgress: (novelId: number) => request<SingleResponse<RemakeProgressSnapshot>>(`/remake/projects/${novelId}/progress`),
   streamRemakeProjectProgress: (novelId: number, onSnapshot: (snapshot: RemakeProgressSnapshot) => void, signal: AbortSignal) => streamRemakeProgress(novelId, onSnapshot, signal),
-  retryRemakeSource: (novelId: number, sourceId: number) => request<SingleResponse<{ source_id: number; task_id: string; status: string | number }>>(`/remake/projects/${novelId}/sources/${sourceId}/retry`, { method: 'POST' }),
+  retryRemakeSource: (novelId: number, sourceId: number, modelConfigId?: number) => request<SingleResponse<{ source_id: number; task_id: string; status: string | number }>>(`/remake/projects/${novelId}/sources/${sourceId}/retry`, {
+    method: 'POST', body: modelConfigId === undefined ? undefined : JSON.stringify({ model_config_id: modelConfigId }),
+  }),
   enums: () => request<SingleResponse<AllEnums>>('/config/enums/all'),
   visualStyles: () => request<SingleResponse<VisualStyleItem[]>>('/config/visual-styles'),
   authStatus: () => request<SingleResponse<AuthStatus>>('/auth/status'),
@@ -388,8 +390,10 @@ export const api = {
   recordAssetImageEdit: (id: number, data: { image_url: string; source_image_url?: string; output_format?: string }) => request<SingleResponse<Asset>>(`/asset/${id}/generation-history/edit`, { method: 'POST', body: JSON.stringify(data) }),
   restoreAssetGeneration: (assetId: number, taskId: string) => request<SingleResponse<Asset>>(`/asset/${assetId}/generation-history/${taskId}/restore`, { method: 'POST' }),
   assetLibrary: (assetType: number, page = 1, pageSize = 24) => request<PaginationResponse<Asset>>(`/asset${qs({ asset_type: assetType, page, page_size: pageSize, sort: '-id' })}`),
-  createAsset: (data: Partial<Asset> & { novel_id: number; chapter_id?: number; asset_type: number; canonical_name: string }) => request<SingleResponse<Asset>>('/asset', { method: 'POST', body: JSON.stringify(data) }),
+  createAsset: (data: Partial<Asset> & { novel_id: number; chapter_id?: number; asset_type: number; canonical_name: string }, numberIfTaken = false) => request<SingleResponse<Asset>>(numberIfTaken ? '/asset?number_if_taken=true' : '/asset', { method: 'POST', body: JSON.stringify(data) }),
   updateAsset: (id: number, data: Partial<Asset>, expectedPrompt?: string | null) => request<SingleResponse<Asset>>(`/asset/${id}`, { method: 'PATCH', body: JSON.stringify({ ...data, expected_prompt: expectedPrompt }) }),
+  archiveAsset: (id: number) => request<SingleResponse<null>>(`/asset/${id}/archive`, { method: 'POST' }),
+  restoreAsset: (id: number) => request<SingleResponse<Asset>>(`/asset/${id}/restore`, { method: 'POST' }),
   deleteAsset: (id: number) => request<SingleResponse<null>>(`/asset/${id}`, { method: 'DELETE' }),
   assetDeletionImpact: (id: number, variantId?: number) => request<SingleResponse<{ chapter_number: number; sequence: number }[]>>(
     `/asset/${id}/deletion-impact${variantId === undefined ? '' : `?variant_id=${variantId}`}`,
@@ -412,6 +416,10 @@ export const api = {
   createScene: (data: Partial<Scene> & { chapter_id: number; sequence: number; prompt: string }) => request<SingleResponse<Scene>>('/scene/', { method: 'POST', body: JSON.stringify(data) }),
   insertSceneAfter: (sceneId: number) => request<SingleResponse<Scene>>(`/scene/${sceneId}/insert-after`, { method: 'POST' }),
   updateScene: (id: number, data: Partial<Scene>, expectedPrompt?: string | null) => request<SingleResponse<Scene>>(`/scene/${id}`, { method: 'PATCH', body: JSON.stringify({ ...data, expected_prompt: expectedPrompt }) }),
+  changeSceneArchive: (chapterId: number, sceneIds: number[], action: 'archive' | 'restore') =>
+    request<SingleResponse<Scene[]>>(`/scene/chapter/${chapterId}/archive-history`, {
+      method: 'POST', body: JSON.stringify({ scene_ids: sceneIds, action }),
+    }),
   deleteScene: (id: number) => request<SingleResponse<null>>(`/scene/${id}`, { method: 'DELETE' }),
   storyboardSheetHistory: (sceneId: number) => request<SingleResponse<SheetHistory>>(`/scene/${sceneId}/storyboard-sheet/history`),
   restoreStoryboardSheet: (sceneId: number, payload: {task_id: string; source: boolean; expected_revision: string}) => request<SingleResponse<Scene>>(`/scene/${sceneId}/storyboard-sheet/restore`, {method:'POST', body:JSON.stringify(payload)}),
@@ -420,6 +428,11 @@ export const api = {
     if (restart) await resetGenerationRequest(url)
     return request<SingleResponse<AiTask>>(url, { method: 'POST' })
   },
+  editStoryboardSheet: (sceneId: number, payload: { instruction: string; expected_revision: string; model_config_id?: number; extra_reference_urls?: string[] }) =>
+    request<SingleResponse<AiTask>>(`/scene/${sceneId}/storyboard-sheet/edit`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   generateChapterSheets: (chapterId: number, modelConfigId: number) => request<SingleResponse<string[]>>(`/scene/chapter/${chapterId}/storyboard-sheets${qs({model_config_id: modelConfigId})}`, {method: 'POST'}),
   generateScenes: (chapterId: number, replaceExisting = false, assistantModelConfigId?: number, sheetModelConfigId?: number, generateBlockingMaps = false, skillId?: number) => request<SingleResponse<AiTask>>('/scene/generate/', { method: 'POST', body: JSON.stringify({ chapter_id: chapterId, skill_id: skillId, generate_blocking_maps: generateBlockingMaps, sheet_model_config_id: sheetModelConfigId, assistant_model_config_id: assistantModelConfigId, ...(replaceExisting ? { replace_existing: true } : {}) }) }),
   storyboardStrategies: () => request<SingleResponse<StoryboardStrategy[]>>('/scene/strategies'),
@@ -539,6 +552,20 @@ export const api = {
   billingProject: (id: number) => request<SingleResponse<BillingProjectDetail>>(`/billing/projects/${id}`),
   billingRecords: (params: { novel_id?: number; task_type?: number; billing_type?: string; status?: number; page?: number; page_size?: number } = {}) => request<PaginationResponse<BillingRecord>>(`/billing/records${qs(params)}`),
   billingRecordDetails: (recordId: number, params: { novel_id?: number; page?: number; page_size?: number } = {}) => request<PaginationResponse<BillingRecord>>(`/billing/records/${recordId}/details${qs(params)}`),
+  erasureCapabilities: (kind: ErasureKind) => request<SingleResponse<ErasureCapabilities>>(`/video-erasure/capabilities${qs({ kind })}`),
+  uploadErasureVideo: (file: File) => {
+    const form = new FormData()
+    form.append('file', file)
+    return request<SingleResponse<ErasureUploadResult>>('/video-erasure/upload', { method: 'POST', body: form })
+  },
+  erasureTasks: (kind?: ErasureKind | 'all', page = 1, pageSize = 20) => request<PaginationResponse<ErasureTaskItem>>(`/video-erasure/tasks${qs({ kind: kind && kind !== 'all' ? kind : undefined, page, page_size: pageSize })}`),
+  createErasureTask: (data: ErasureTaskCreatePayload) => request<SingleResponse<ErasureTaskItem>>('/video-erasure/tasks', { method: 'POST', body: JSON.stringify(data) }),
+  erasureTask: (id: string) => request<SingleResponse<ErasureTaskItem>>(`/video-erasure/tasks/${id}`),
+  deleteErasureTask: (id: string) => request<SingleResponse<null>>(`/video-erasure/tasks/${id}`, { method: 'DELETE' }),
+  downloadErasureVideo: (id: string, filename: string) => downloadFile(`${BASE}/video-erasure/tasks/${id}/download`, filename, authHeaders()),
+  erasureHistoryProjects: (keyword = '', page = 1, pageSize = 20) => request<PaginationResponse<ErasureHistoryProject>>(`/video-erasure/history/projects${qs({ keyword, page, page_size: pageSize })}`),
+  erasureHistoryEpisodes: (novelId: number) => request<SingleResponse<ErasureHistoryEpisode[]>>(`/video-erasure/history/projects/${novelId}/episodes`),
+  stageErasureHistoryEpisode: (chapterId: number) => request<SingleResponse<ErasureUploadResult>>('/video-erasure/history/stage', { method: 'POST', body: JSON.stringify({ chapter_id: chapterId }) }),
   async upload(file: File, modelConfigId?: number): Promise<UploadResult> {
     const policyResponse = await request<SingleResponse<UploadPolicy>>(`/file/upload-policy${qs({ filename: file.name, content_type: file.type || 'application/octet-stream', model_config_id: modelConfigId })}`)
     if (policyResponse.data.direct) {

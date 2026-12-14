@@ -149,6 +149,8 @@ async def test_failed_clip_progress_explains_verified_saved_work_and_next_action
 @pytest.mark.asyncio
 @pytest.mark.parametrize('stage,diagnostic,expected', [
     ('needs_review', 'raw provider body', '点击重试'),
+    ('failed', '第 1 个视频片段分析失败：视频分析模型未返回分镜字段，请检查模型的视频输入。', '检查视频输入'),
+    ('failed', 'private payload（错误代码：REMAKE_ANALYSIS_OUTPUT_INVALID）', '检查视频输入'),
     ('extracting_assets','unauthorized（错误代码：REMAKE_ANALYSIS_AUTH_FAILED）','管理员检查模型密钥'),
     ('generating_storyboards','第 2 个视频片段分析失败：private payload','第 2 个片段未能完成分镜分析'),
 ])
@@ -293,3 +295,17 @@ async def test_asset_failure_and_confirmed_shots_do_not_imply_persisted_scenes()
     after = (await service.snapshot(novel))['sources'][0]
     assert after['saved_scene_count'] == 1
     assert '道具' in after['task']['error_message']
+
+
+@pytest.mark.asyncio
+async def test_verified_provider_diagnostic_is_visible_on_remake_progress():
+    from services.ai_task_executor import ai_task_executor
+    from services.remake.handler import RemakeDecompositionError
+    novel = await Novel.create(name='失败说明', workflow_kind='remake')
+    source = await create_source(novel, 1, status=2, stage='extracting_assets', progress=20)
+    task = await AiTask.get(id=source.analysis_task_id)
+    reason = "解析输入失败：附件总计 53.4 MB，最多 50 MB。\n\nHTTP 400"
+    error = RemakeDecompositionError(message=reason, error_code="REMAKE_ANALYSIS_REQUEST_INVALID", public_model_error=reason)
+    await ai_task_executor._fail(task, str(error), error=error, record_usage=False)
+    text = (await RemakeProgressService().snapshot(novel))['sources'][0]['task']['error_message']
+    assert text == reason

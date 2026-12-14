@@ -17,6 +17,31 @@ from services.image_generation.gateway import (
 )
 
 
+@pytest.mark.parametrize("protocol", ["volcengine_ark", "openrouter_compatible"])
+@pytest.mark.parametrize("model", ["nv-custom", "nv-26"])
+async def test_custom_image_channel_with_cat_style_credentials_uses_its_own_endpoint(monkeypatch, protocol, model):
+    from config import settings
+
+    monkeypatch.setattr(settings, "STUDIO_PLATFORM_BASE_URL", "https://gateway.example/cat/v1")
+    monkeypatch.setattr(settings, "STUDIO_PLATFORM_API_KEY", "nv_platform")
+    def unexpected_ticket(*args, **kwargs):
+        pytest.fail("Custom image channel requested a CAT upload")
+    monkeypatch.setattr("services.oss.studio_client.studio_client", unexpected_ticket)
+    image = "data:image/png;base64,YQ=="
+    paths = {"volcengine_ark": "/images/generations", "openrouter_compatible": "/images"}
+    def respond(request):
+        assert str(request.url) == "https://gateway.example/custom/v1" + paths[protocol]
+        assert request.headers["authorization"] == "Bearer nv_custom"
+        body = json.loads(request.content)
+        assert body["model"] == model and body["image"] == [image]
+        return httpx.Response(200, json={"data":[{"url":"https://gateway.example/result.png"}]})
+    original = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: original(**kw, transport=httpx.MockTransport(respond)))
+    result = await generate_images(base_url="https://gateway.example/custom/v1", api_key="nv_custom", model=model,
+        api_protocol=protocol, prompt="shot", extra_body={"image":[image]})
+    assert result[0].url == "https://gateway.example/result.png"
+
+
 @pytest.mark.parametrize("model", ["gpt-image-2.5", "gpt-image-2.6", "gpt-image-2.6-sunburst", "gpt-image-2.6-flare"])
 @pytest.mark.parametrize("clarity,size", [("1K", "1024x1024"), ("2K", "2048x2048"), ("4K", "4096x4096")])
 @pytest.mark.parametrize("base_url", ["https://image.example.com/v1", "https://other.example.com/custom/v1/"])
@@ -410,3 +435,17 @@ async def test_only_retries_cat_capacity_rejections_before_admission(monkeypatch
         assert (await call)[0].url.endswith("result.png")
         assert len(attempts) == 2 and len(set(attempts)) == 1
         pause.assert_awaited_once_with(2)
+
+
+@pytest.mark.parametrize("status", [200, 422])
+async def test_cat_image_error_displays_complete_original_reason(monkeypatch, status):
+    reason = "本次参考素材总计 54.3 MB，最多 50 MB。\n请缩小第二张图片。"
+    transport = httpx.MockTransport(lambda req: httpx.Response(status, json={
+        "error":{"code":"UnlistedFutureCode", "message":reason}}, headers={"X-Cat-Request-Id":"cat-test-id"}))
+    real = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(**{**kw, "transport":transport}))
+    with pytest.raises(ImageGenerationError) as error:
+        await generate_images(base_url="https://platform.example/v1",api_key="fixture-key",
+                              model="public-image",prompt="test",api_protocol="novelvids")
+    assert str(error.value).partition("\n\n")[0] == reason
+    assert "error_code=UnlistedFutureCode" in str(error.value) and "request_id=cat-test-id" in str(error.value)

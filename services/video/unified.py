@@ -3,18 +3,18 @@
 from __future__ import annotations
 
 import logging
-import re
 from typing import Any, Literal
 from urllib.parse import quote
 from uuid import uuid4
 
 import httpx
+from services.platform.call_errors import platform_error_text, response_error_body
 from services.platform.http_contract import check_upstream_response, public_task_error
 from pydantic import BaseModel, Field, ValidationError
 
 from services.video.base import BaseVideoGenerator, VideoProviderError
 from services.video.capabilities import capabilities_for_config, validate_selection
-from services.video.content import PreparedVideoContent, prepare_video_content, reference_indexes, replace_display_mentions
+from services.video.content import prepare_video_content, render_reference_prompt
 from services.video.provider_http import public_provider_error, request_id
 from services.video.public_media import PublicMediaResolver, public_media_url
 from utils.enums import TaskStatusEnum
@@ -47,21 +47,6 @@ def _endpoint(base_url: str, task_id: str | None = None) -> str:
     else:
         url = f"{root}/v1/videos"
     return f"{url}/{quote(task_id, safe='')}" if task_id is not None else url
-
-
-def _prompt(prepared: PreparedVideoContent, reference_images: list[str], reference_videos: list[str], video_names: list[str]) -> str:
-    rendered = prepared.prompt
-    for label, kind, urls in (("图片", "image", reference_images), ("视频", "video", reference_videos)):
-        if kind == "video" and video_names:
-            bindings = {f"【参考视频：{name}】": f"@video{index}" for name, index in
-                zip(video_names, reference_indexes(prepared, "reference_video", urls))}
-            rendered = re.sub(r"【参考视频：[^】]+】", lambda match: bindings.get(match[0], match[0]), rendered)
-            continue
-        rendered = replace_display_mentions(rendered, mention_label=label, reference_label=f"@{kind}",
-            indexes=reference_indexes(prepared, f"reference_{kind}", urls))
-    labels = {"图片": "image", "图": "image", "视频": "video", "音频": "audio"}
-    return re.sub(r"\[(图片|图|视频|音频)(\d+)]|@(?:\{)?(图片|图|视频|音频)(\d+)(?:})?",
-        lambda match: f"@{labels[match[1] or match[3]]}{match[2] or match[4]}", rendered)
 
 
 class UnifiedVideoGenerator(BaseVideoGenerator):
@@ -99,12 +84,20 @@ class UnifiedVideoGenerator(BaseVideoGenerator):
         except ValueError:
             data = None
         if self.config.api_protocol == "novelvids" and not submitting and response.status_code == 404 and (task_id or "").startswith("req-"):
-            return {"id":task_id, "status":"failed", "error":localized_message("平台没有此视频请求的受理记录")}
+            raise VideoProviderError(localized_message("暂未查到原视频请求，后台将继续核对，请勿重新生成。"), status_code=404)
         check_upstream_response(response)
         platform = self.config.api_protocol == "novelvids"
-        trace = request_id(response)
+        trace = (response.headers.get("x-cat-request-id") if platform else None) or request_id(response)
         if platform and not trace and isinstance(data, dict):
             trace = data.get("id")
+        if platform and (response.status_code >= 400 or isinstance(data, dict)
+                         and (data.get("error") or data.get("status") == "failed")):
+            message = platform_error_text(response_error_body(response), secret=self.config.api_key,
+                                          status=response.status_code, request_id=trace)
+            if response.status_code >= 400:
+                raise VideoProviderError(message, status_code=response.status_code,
+                    submission_uncertain=submitting and (response.status_code >= 500 or response.status_code == 408))
+            return {**data, "error": message}
         if response.status_code >= 400:
             raise VideoProviderError(public_provider_error(data, status_code=response.status_code,
                 transport_request_id=trace, secrets=(self.config.api_key,), trusted_details=platform),
@@ -140,7 +133,7 @@ class UnifiedVideoGenerator(BaseVideoGenerator):
             references.append({"type": kind,
                 "role": item["role"] if item["role"] in {"first_frame", "last_frame"} else "reference",
                 "url": await resolver.resolve(item[item["type"]]["url"])})
-        payload = {"model": self.config.model, "prompt": _prompt(prepared, images, videos, kwargs.get("reference_video_names") or []),
+        payload = {"model": self.config.model, "prompt": render_reference_prompt(prepared, images, videos, kwargs.get("reference_video_names") or []),
             "duration": selection.duration, "aspect_ratio": selection.aspect_ratio,
             "resolution": selection.resolution, "watermark": False}
         if references:
@@ -180,7 +173,10 @@ class UnifiedVideoGenerator(BaseVideoGenerator):
             return self._build_result(TaskStatusEnum.completed, progress=100, url=url,
                                       **task.metadata.model_dump(exclude_none=True,exclude=exclude))
         if task.status == "failed":
-            message = data.get("error") or localized_message('视频生成失败，请检查生成内容或联系管理员')
+            message = data.get("error")
+            if not message and self.config.api_protocol == "novelvids" and data.get("billing_status") == "review":
+                message = localized_message('CAT API 返回生成失败，费用待核对。请求号：{p0}', p0=task.id)
+            message = message or localized_message('视频生成失败，请检查生成内容或联系管理员')
             return self._build_result(TaskStatusEnum.failed, error=message)
         status = TaskStatusEnum.queued if task.status == "queued" else TaskStatusEnum.running
         return self._build_result(status, progress=task.progress)

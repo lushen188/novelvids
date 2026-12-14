@@ -8,14 +8,16 @@ from models.config import AiModelConfig
 from models.video_edit import ChapterEditDraft
 from schemas.video_edit import EditDocument, SubtitleClip
 from services.audio_recognition.extractor import extract_timeline_audio
-from services.audio_recognition.volc_seedasr import VolcSeedAsrClient
+from services.audio_recognition.volc_seedasr import RecognitionRejected, VolcSeedAsrClient
 from services.billing.recorder import billing_recorder
 from controllers.config import ai_model_config_controller
 from services.balance import ensure_solvent
+from services.video.base import VideoProviderError
 from services.video_editor.drafts import chapter_scope, initial_document
 from services.video_editor.sources import EditSources
 from services.video_editor.captions import split_utterance
 from utils.enums import AiTaskTypeEnum
+from utils.image_protocol import is_cat_media_model
 from utils.messages import localized_message as msg
 
 logger = logging.getLogger(__name__)
@@ -68,14 +70,23 @@ async def recognize_and_apply_subtitles(
         novel_id=chapter.novel_id,
     )
 
-    # 5. 调用火山引擎录音文件识别 API
-    client = VolcSeedAsrClient(
-        api_key=config.api_key,
-        base_url=config.base_url or "https://openspeech.bytedance.com/api/v3/auc/bigmodel",
-        model=config.model or "volc.seedasr.auc",
-    )
+    # CAT uses the same SeedASR request format with a previously uploaded audio reference.
     try:
-        utterances = await client.recognize(audio_bytes=audio_bytes, format="mp3")
+        if is_cat_media_model(config):
+            from services.oss.studio_client import MediaBytes, cat_api_base_url, studio_client
+            media = studio_client(ctx.team_id, base_url=config.base_url, api_key=config.api_key)
+            if media is None:
+                raise ValueError(msg("本地捷元乐AIGC的平台密钥尚未配置"))
+            audio_ref = await media.resolve(MediaBytes(audio_bytes, "audio/mpeg"))
+            client = VolcSeedAsrClient(api_key=config.api_key, cat_model=config.model,
+                base_url=cat_api_base_url(config.base_url) + "/api/v3/auc/bigmodel")
+            utterances = await client.recognize(audio_url=audio_ref, format="mp3")
+        else:
+            client = VolcSeedAsrClient(api_key=config.api_key, model=config.model,
+                base_url=config.base_url or "https://openspeech.bytedance.com/api/v3/auc/bigmodel")
+            utterances = await client.recognize(audio_bytes=audio_bytes, format="mp3")
+    except (RecognitionRejected, VideoProviderError) as exc:
+        raise HTTPException(502, str(exc)) from None
     except Exception as exc:
         logger.warning("asr recognition failed chapter_id=%d error_type=%s", chapter.id, type(exc).__name__)
         raise HTTPException(502, msg("语音识别服务处理异常，请稍后重试")) from None
@@ -107,7 +118,7 @@ async def recognize_and_apply_subtitles(
         team_id=ctx.team_id,
         user_id=ctx.user.id if ctx.user else None,
     )
-    if record and record.cost_source != "team_key" and ctx.team_id:
+    if record and ctx.team_id:
         from services.billing.recorder import _consume_team_balance
         await _consume_team_balance(record, ctx.team_id, ctx.user.id if ctx.user else None)
 

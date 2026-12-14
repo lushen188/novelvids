@@ -170,6 +170,11 @@ async def recover_failed_material(task):
         if not text:
             continue
         try:
+            if params.get("remake_action_memory") == "timeline" and kind != asset_type.__name__:
+                message = await AgentMessage.get_or_none(task_id=uuid5(task.id, receipt.key), role="assistant")
+                if message and (message.model_snapshot or {}).get("supports_json_output"):
+                    from services.remake.delivered_output import structured_shot_reply
+                    structured_shot_reply(text, batch=kind == batch_type.__name__)
             if kind == asset_type.__name__:
                 project = await Novel.get(id=params["novel_id"])
                 snapshot = SkillSnapshot.model_validate(params["skill_snapshot"])
@@ -181,7 +186,11 @@ async def recover_failed_material(task):
                         params["prompt_language"], project.aspect_ratio or "16:9")
                 values = {"remake:recovered-assets": assets}
             elif kind == batch_type.__name__:
-                manifest = await AgentOperation.get_or_none(task=task, key="remake:short-input", state="completed")
+                batch_seg = receipt.key.rsplit(":", 1)[1].removesuffix("-frames").removesuffix("-readmit")
+                manifest = (
+                    await AgentOperation.get_or_none(task=task, key=f"remake:short-input:{batch_seg}", state="completed")
+                    or await AgentOperation.get_or_none(task=task, key="remake:short-input", state="completed")
+                )
                 if not manifest:
                     continue
                 if params.get("remake_action_memory") == "timeline":

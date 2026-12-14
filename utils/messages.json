@@ -1,4 +1,11 @@
 {
+  "已超过自动恢复期限，已停止同步。原任务记录已保留，费用单独核对。": "The automatic recovery window has ended and syncing has stopped. The original task is retained; billing is reviewed separately.",
+  "原任务的平台连接已变更，请恢复原连接后同步。请勿重新生成。": "The original platform connection has changed. Restore it to sync the original task. Please do not generate again.",
+  "提交结果待确认，后台将核对原任务，请勿重新生成。": "Submission is being verified in the background. Please do not generate again.",
+  "暂未查到原视频请求，后台将继续核对，请勿重新生成。": "The original video request has not been found yet. Background verification will continue. Please do not generate again.",
+  "暂时无法同步原视频，后台将继续核对，请勿重新生成。": "The original video cannot be synced yet. Background verification will continue. Please do not generate again.",
+  "云端已生成，正在重试同步原视频，请勿重新生成。": "The cloud video is ready. Retrying the original download; please do not generate again.",
+  "云端已生成，正在等待可用的成片地址，请勿重新生成。": "The cloud video is ready. Waiting for a working download link; please do not generate again.",
   "请更新媒体工作机以支持项目分镜时长": "Update the media worker to support the project shot duration limit.",
   "五分钟内未完成，已停止后续请求并保留已返回的分镜": "The five-minute limit was reached. Further requests stopped and returned shots were retained.",
   "上次任务因旧版五分钟限制停止，可重试未完成部分。": "The previous run stopped at the old five-minute limit. You can retry the unfinished work.",
@@ -60,6 +67,7 @@
   "视频分析服务未通过身份验证，请联系管理员检查模型密钥。": "Video analysis authentication failed. Ask an administrator to check the model credentials.",
   "请联系管理员配置可用的视频分析模型，然后重试。": "Ask an administrator to configure an available video analysis model, then retry.",
   "当前模型无法处理这段视频，请联系管理员检查视频分析模型。": "This model could not process the video. Ask an administrator to check the video analysis model.",
+  "视频分析模型未返回可用的设定或分镜，请检查视频输入是否受当前模型接口支持。": "The video analysis model returned no usable assets or shots. Check video input support on the selected model endpoint.",
   "视频分析服务正忙，请稍后重试。": "Video analysis is busy. Retry shortly.",
   "暂时连不上视频分析服务，请稍后重试。": "The video analysis service could not be reached. Retry shortly.",
   "视频分析服务暂时不可用，请稍后重试。": "Video analysis is temporarily unavailable. Retry shortly.",
@@ -910,6 +918,7 @@
   "视频接口未返回任务 ID": "The video API did not return a task ID",
   "视频接口返回了无效任务状态": "The video API returned an invalid task status",
   "视频任务已完成但未返回成片地址": "The video task completed without a result URL",
+  "CAT API 返回生成失败，费用待核对。请求号：{p0}": "CAT API reported a failed generation. The charge is under review. Request ID: {p0}",
   "视频生成失败，请检查生成内容或联系管理员": "Video generation failed. Check the content or contact an administrator.",
   "参考素材上传失败，请检查对象存储配置": "Reference media upload failed. Check the object storage configuration.",
   "按当前参数估算，最终按实际用量结算。": "Estimated from the current settings; settled using actual usage.",
@@ -1053,5 +1062,11 @@
   "请上传有效且未加密的 ZIP 或 .skill 压缩包": "Upload a valid, unencrypted ZIP or .skill archive.",
   "请上传未加密的 ZIP 或 .skill 压缩包": "Upload an unencrypted ZIP or .skill archive.",
   "请使用标准 ZIP 压缩方式，不支持其他压缩算法": "Use standard ZIP compression. Other compression algorithms are not supported.",
-  "此技能已使用文件夹格式，请刷新后编辑": "This skill uses the folder format. Refresh before editing."
+  "此技能已使用文件夹格式，请刷新后编辑": "This skill uses the folder format. Refresh before editing.",
+  "视频关键帧拼图编码失败": "Failed to encode video keyframe contact sheet.",
+  "视频尾帧图像编码失败": "Failed to encode video closing-frame image.",
+  "轻量代理视频编码失败": "Failed to encode lightweight proxy video.",
+  "请更新媒体工作机以支持关键帧拼图拆解": "Update the media worker to support keyframe contact-sheet analysis.",
+  "远程切分的关键帧拼图传输不完整": "Incomplete transfer of remote keyframe contact sheets.",
+  "团队可用余额不足：余额 {p1} 元，其中 {p2} 元任务在途，本次需要 {p3} 元，请充值或等待在途任务结算": "Insufficient available team balance: balance is ¥{p1} with ¥{p2} reserved by in-flight tasks; this request requires ¥{p3}. Please top up or wait for pending tasks to settle."
 }

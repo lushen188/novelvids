@@ -5,7 +5,9 @@ import { computed, nextTick, onMounted, onUnmounted, ref, useId, watch } from 'v
 import '@/features/resource-library/dialog.css'
 import {
   Bot,
+  Captions,
   CheckCircle2,
+  Eraser,
   Eye,
   EyeOff,
   Image,
@@ -31,7 +33,11 @@ import { appConfirm, appConfirmState } from '@/shared/confirmDialog'
 import { notice } from '@/shared/notice'
 import type { AiModelConfig, ConfigEnumItem, EnumItem, GenerationCapabilities, ImageApiProtocol, ImageModelType, ModelPricing, VideoGenerationModelType } from '@/types'
 
-type ModelCategoryId = 'llm' | 'image' | 'video' | 'enhancement' | 'asr' | 'voice_design'
+type ModelCategoryId = 'llm' | 'image' | 'video' | 'enhancement' | 'asr' | 'voice_design' | 'watermark_removal' | 'subtitle_removal'
+const ERASURE_PRICING_TYPES: Partial<Record<ModelCategoryId, 'remove_watermark' | 'remove_subtitles'>> = {
+  watermark_removal: 'remove_watermark',
+  subtitle_removal: 'remove_subtitles',
+}
 
 interface ModelCategory {
   id: ModelCategoryId
@@ -83,9 +89,23 @@ categories.push({
   get description() { return tr('按角色设定生成和绑定参考音色。') },
   taskTypes: [12], icon: Mic,
 })
+categories.push({
+  id: 'watermark_removal', get label() { return tr('AI 去水印') }, eyebrow: 'WATERMARK',
+  get description() { return tr('自动检测并去除视频中的台标与水印，按秒统一计费。') },
+  taskTypes: [13], icon: Eraser,
+})
+categories.push({
+  id: 'subtitle_removal', get label() { return tr('AI 去字幕') }, eyebrow: 'SUBTITLE',
+  get description() { return tr('自动检测并去除视频中的硬字幕，按秒统一计费。') },
+  taskTypes: [14], icon: Captions,
+})
 const voiceProtocolOptions = [
   { value: 'mimo_voice_design', label: 'MiMo VoiceDesign' },
   { value: 'openai_compatible', get label() { return tr('OpenAI 兼容') } },
+  { value: 'novelvids', label: 'Cat API' },
+] as const
+const erasureProtocolOptions = [
+  { value: 'wenew_erasure', label: 'WeNew' },
   { value: 'novelvids', label: 'Cat API' },
 ] as const
 const VIDEO_MODEL_PRESETS: Record<VideoGenerationModelType, { baseUrl: string; model: string; protocol: ImageApiProtocol }> = {
@@ -124,12 +144,16 @@ const editingSyncedPricing = ref(false)
 const editedBillingUnit = ref<ModelPricing['billing_unit']>()
 const showApiKey = ref(false)
 const selectedCategoryId = ref<ModelCategoryId>('llm')
-const form = ref({ task_types: ['1'], name: '', base_url: '', api_key: '', model: '', api_protocol: 'openai_compatible' as ImageApiProtocol, image_model_type: '' as ImageModelType | '', video_model_type: '' as VideoGenerationModelType | '', concurrency: 1, supports_tool_calls: false, text_api: 'chat_completions' as 'chat_completions' | 'responses', supports_json_output: false, supports_strict_output: false, max_context_characters: '' as number | '', thinking: '', reasoning_effort: '', max_tokens: '' as number | '' })
+const form = ref({ task_types: ['1'], name: '', base_url: '', api_key: '', model: '', api_protocol: 'openai_compatible', image_model_type: '' as ImageModelType | '', video_model_type: '' as VideoGenerationModelType | '', concurrency: 1, supports_tool_calls: false, text_api: 'chat_completions' as 'chat_completions' | 'responses', supports_json_output: false, supports_strict_output: false, schema_in_prompt: false, max_context_characters: '' as number | '', thinking: '', reasoning_effort: '', max_tokens: '' as number | '' })
 const outputMode = computed({
-  get: () => form.value.supports_strict_output ? 'json_schema' : 'text',
+  get: () => {
+    if (!form.value.supports_strict_output) return 'text'
+    return form.value.schema_in_prompt ? 'json_schema_prompt' : 'json_schema'
+  },
   set: (value: string) => {
     form.value.supports_json_output = value !== 'text'
-    form.value.supports_strict_output = value === 'json_schema'
+    form.value.supports_strict_output = value !== 'text'
+    form.value.schema_in_prompt = value === 'json_schema_prompt'
   },
 })
 
@@ -142,7 +166,7 @@ const isEditing = computed(() => editingConfigId.value !== null)
 const selectedConfigs = computed(() => configs.value.filter(item => configTaskTypes(item).some(value => selectedCategory.value.taskTypes.includes(value))))
 const taskOptions = computed(() => selectedCategory.value.taskTypes.map(value => ({
   value: String(value),
-  label: tr(taskTypes.value.find(item => item.value === value)?.label || '') || ({ get 1() { return tr('内容理解与人物提取') }, get 2() { return tr('角色与场景参考图') }, get 3() { return tr('分镜规划与提示词') }, get 4() { return tr('视频片段生成') }, get 5() { return tr('项目分析') }, get 6() { return tr('重制') }, get 7() { return tr('创作助手') }, get 8() { return tr('视频画质增强') }, get 9() { return tr('语音识别') } }[value] ?? tr('任务 {p0}', { p0: value })),
+  label: tr(taskTypes.value.find(item => item.value === value)?.label || '') || ({ get 1() { return tr('内容理解与人物提取') }, get 2() { return tr('角色与场景参考图') }, get 3() { return tr('分镜规划与提示词') }, get 4() { return tr('视频片段生成') }, get 5() { return tr('项目分析') }, get 6() { return tr('重制') }, get 7() { return tr('创作助手') }, get 8() { return tr('视频画质增强') }, get 9() { return tr('语音识别') }, get 13() { return tr('AI去水印') }, get 14() { return tr('AI去字幕') } }[value] ?? tr('任务 {p0}', { p0: value })),
 })))
 const imageModelTypeOptions = computed(() => [
   { value: '', label: tr('请选择受支持的模型') },
@@ -191,7 +215,7 @@ function applyTextPricingPreset() {
 const tierPrices = ref<Record<string, number>>({})
 const inputImagePricing = ref({ first_free: 1, price_per_image: 0 })
 const videoRefPrices = ref<Record<string, number>>({})
-const discountPricing = ref({ discount: 1, description: '' })
+const discountPricing = ref({ discount: '1', description: '' })
 const pixelTierLabels: Record<string, string> = {
   low: '不超过 261 万像素', high_capped: '超过 261 万至 463 万像素',
   single_low: '单图 · 不超过 261 万像素', single_high: '单图 · 超过 261 万像素',
@@ -254,7 +278,8 @@ function taskLabel(value: number) {
   return tr(taskTypes.value.find(item => item.value === value)?.label || '') || ({ get 1() { return tr('内容理解') }, get 2() { return tr('参考图生成') }, get 3() { return tr('分镜规划') }, get 4() { return tr('视频生成') }, get 5() { return tr('项目分析') }, get 6() { return tr('重制') }, get 7() { return tr('创作助手') } }[value] ?? tr('任务 {p0}', { p0: value }))
 }
 
-function protocolLabel(value: ImageApiProtocol) {
+function protocolLabel(value: string) {
+  if (value === 'wenew_erasure') return 'WeNew'
   if (value === 'volcengine_mediakit') return 'AI MediaKit'
   if (value === 'autodl') return 'AutoDL ComfyUI'
   if (value === 'minimax') return tr('MiniMax 官方')
@@ -314,16 +339,21 @@ function openCreate(categoryId: ModelCategoryId = selectedCategoryId.value) {
   editingSyncedPricing.value = false
   selectedCategoryId.value = categoryId
   const category = categories.find(item => item.id === categoryId) ?? categories[0]
-  form.value = { task_types: [String(category.id === 'llm' ? 7 : category.taskTypes[0])], name: '', base_url: category.id === 'video' ? 'https://ark.cn-beijing.volces.com/api/v3' : '', api_key: '', model: '', api_protocol: category.id === 'image' || category.id === 'video' ? 'volcengine_ark' : 'openai_compatible', image_model_type: category.id === 'image' ? 'seedream_5_lite' : '', video_model_type: category.id === 'video' ? 'seedance_2' : '', concurrency: 1, supports_tool_calls: false, text_api: 'chat_completions' as 'chat_completions' | 'responses', supports_json_output: false, supports_strict_output: false, max_context_characters: '' as number | '', thinking: '', reasoning_effort: '', max_tokens: '' as number | '' }
+  form.value = { task_types: [String(category.id === 'llm' ? 7 : category.taskTypes[0])], name: '', base_url: category.id === 'video' ? 'https://ark.cn-beijing.volces.com/api/v3' : '', api_key: '', model: '', api_protocol: category.id === 'image' || category.id === 'video' ? 'volcengine_ark' : 'openai_compatible', image_model_type: category.id === 'image' ? 'seedream_5_lite' : '', video_model_type: category.id === 'video' ? 'seedance_2' : '', concurrency: 1, supports_tool_calls: false, text_api: 'chat_completions' as 'chat_completions' | 'responses', supports_json_output: false, supports_strict_output: false, schema_in_prompt: false, max_context_characters: '' as number | '', thinking: '', reasoning_effort: '', max_tokens: '' as number | '' }
   const asrPreset = generationCapabilities.value.audio_recognition
   voiceDesignPrice.value = ''
   if (category.id === 'voice_design') form.value.api_protocol = 'mimo_voice_design'
+  if (ERASURE_PRICING_TYPES[category.id]) {
+    form.value.api_protocol = 'wenew_erasure'
+    form.value.base_url = 'https://api.wenew.tv'
+    form.value.model = ERASURE_PRICING_TYPES[category.id]!
+  }
   asrPrice.value = asrPreset?.pricing?.price_per_minute ?? 0
   if (category.id === 'asr' && asrPreset) Object.assign(form.value, { base_url: asrPreset.base_url, model: asrPreset.model, api_protocol: asrPreset.api_protocol })
   textPricing.value = { input_price_per_1m: 0, cache_input_price_per_1m: '', output_price_per_1m: 0 }
-  tierPrices.value = category.id === 'llm' || category.id === 'enhancement' || category.id === 'voice_design'
-    ? {}
-    : defaultPricing(category.id, pricingTierOptions.value).prices ?? {}
+  tierPrices.value = category.id === 'image' || category.id === 'video' || category.id === 'asr'
+    ? (defaultPricing(category.id, pricingTierOptions.value).prices ?? {})
+    : {}
   inputImagePricing.value = { first_free: 1, price_per_image: 0 }
   videoRefPrices.value = {}
   if (category.id === 'video') applyVideoPricingPreset()
@@ -336,7 +366,7 @@ function openCreate(categoryId: ModelCategoryId = selectedCategoryId.value) {
     enhancementPricing.value = (preset.pricing.tiers || []).map(tier => ({ ...tier }))
     processingOptions.value = { ...preset.processing_options }
   }
-  discountPricing.value = { discount: 1, description: '' }
+  discountPricing.value = { discount: '1', description: '' }
   editingConfigId.value = null
   showApiKey.value = false
   showCreate.value = true
@@ -367,6 +397,7 @@ function openEdit(item: AiModelConfig) {
     text_api: item.text_api ?? 'chat_completions',
     supports_json_output: item.supports_json_output ?? false,
     supports_strict_output: item.supports_strict_output ?? false,
+    schema_in_prompt: item.schema_in_prompt ?? false,
     max_context_characters: item.max_context_characters ?? '',
     thinking: item.thinking ?? '',
     reasoning_effort: item.reasoning_effort ?? '',
@@ -385,7 +416,7 @@ function openEdit(item: AiModelConfig) {
   enhancementPricing.value = (item.pricing?.tiers || []).map(tier => ({ ...tier }))
   processingOptions.value = { ...(item.processing_options || {}) }
   discountPricing.value = {
-    discount: item.pricing?.discount ?? 1,
+    discount: String(item.pricing?.discount ?? 1),
     description: item.pricing?.discount_description ?? '',
   }
   showCreate.value = true
@@ -450,9 +481,16 @@ async function saveConfig() {
     notice.error(tr('请选择受支持的视频模型'))
     return
   }
-  if (selectedCategoryId.value === 'voice_design'
+  if ((selectedCategoryId.value === 'voice_design' || Boolean(ERASURE_PRICING_TYPES[selectedCategoryId.value]))
     && (typeof voiceDesignPrice.value !== 'number' || !Number.isFinite(voiceDesignPrice.value) || voiceDesignPrice.value < 0)) {
-    notice.error(tr('请填写有效的音色设计每秒价格'))
+    notice.error(ERASURE_PRICING_TYPES[selectedCategoryId.value] ? tr('请填写有效的每秒价格') : tr('请填写有效的音色设计每秒价格'))
+    return
+  }
+  const multiplierText = discountPricing.value.discount.trim().normalize('NFKC').replace(/。/g, '.')
+  const multiplier = Number(multiplierText)
+  if (!/^\+?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(multiplierText) || !Number.isFinite(multiplier) || multiplier <= 0) {
+    notice.error(tr('请输入大于 0 的收费倍率，例如 1.2。'))
+    modelDialog.value?.querySelector<HTMLInputElement>('[name="billing-multiplier"]')?.focus()
     return
   }
   creating.value = true
@@ -471,6 +509,8 @@ async function saveConfig() {
       pricing = { type: 'asr', currency: 'CNY', billing_unit: 'minute', price_per_minute: asrPrice.value }
     } else if (selectedCategoryId.value === 'voice_design') {
       pricing = { type: 'voice_design', currency: 'CNY', billing_unit: 'second', price_per_second: Number(voiceDesignPrice.value) }
+    } else if (ERASURE_PRICING_TYPES[selectedCategoryId.value]) {
+      pricing = { type: ERASURE_PRICING_TYPES[selectedCategoryId.value]!, currency: 'CNY', billing_unit: 'second', price_per_second: Number(voiceDesignPrice.value) }
     } else if (selectedCategoryId.value === 'llm') {
       pricing = {
         type: 'text',
@@ -507,7 +547,7 @@ async function saveConfig() {
         }
       }
     }
-    pricing.discount = Number(discountPricing.value.discount) || 1
+    pricing.discount = multiplier
     const discountDescription = discountPricing.value.description.trim()
     if (discountDescription) pricing.discount_description = discountDescription
     const payload = {
@@ -723,7 +763,7 @@ onUnmounted(() => window.removeEventListener('keydown', onWindowKeydown))
             <span>{{ tr('能力用途') }}</span>
             <AppMultiSelect v-model="form.task_types" :ariaLabel="tr('能力用途')" :options="taskOptions" />
             <small v-if="selectedCategory.id === 'llm'">{{ tr('剧本、设定和分镜文本使用「创作助手」用途，并需要 JSON Schema 严格输出能力。') }}</small>
-            <small>{{ tr('可同时选择多个用途；勾选“重制”表示该模型支持视频输入并可用于来源视频拆解。') }}</small>
+            <small>{{ tr('可同时选择多个用途；勾选“重制”表示该模型支持多模态看图（或视频输入）并可用于来源视频拆解。') }}</small>
           </label>
           <label class="is-full"><span>{{ tr('配置名称') }}</span><input v-model="form.name" name="model-config-name" required autocomplete="off" :placeholder="tr('例如：豆包 Seed 1.6')" /></label>
           <label class="is-full"><span>Base URL</span><span class="input-with-icon"><Server :size="15" /><input v-model="form.base_url" name="model-service-base-url" required autocomplete="off" inputmode="url" spellcheck="false" placeholder="https://api.example.com/v1" /></span></label>
@@ -762,11 +802,11 @@ onUnmounted(() => window.removeEventListener('keydown', onWindowKeydown))
             />
             <small>{{ tr('支持 Seedance 系列与 MiniMax H3；分辨率、比例、时长和请求格式由后台能力与适配器定义。') }}</small>
           </label>
-          <label v-if="selectedCategory.id === 'voice_design'" class="is-full">
+          <label v-if="selectedCategory.id === 'voice_design' || Boolean(ERASURE_PRICING_TYPES[selectedCategory.id])" class="is-full">
             <span>{{ tr('接口协议') }}</span>
             <AppSelect
               :model-value="form.api_protocol"
-              :options="[...voiceProtocolOptions]"
+              :options="[...(ERASURE_PRICING_TYPES[selectedCategory.id] ? erasureProtocolOptions : voiceProtocolOptions)]"
               :ariaLabel="tr('接口协议')"
               @update:model-value="form.api_protocol = $event as ImageApiProtocol"
             />
@@ -823,8 +863,12 @@ onUnmounted(() => window.removeEventListener('keydown', onWindowKeydown))
           <label v-if="selectedCategory.id === 'llm'">
             <span>{{ tr('结构化输出') }}</span>
             <AppSelect v-model="outputMode" :ariaLabel="tr('结构化输出')" :menu-z-index="2000"
-              :options="[{ value: 'text', label: tr('不支持') }, { value: 'json_schema', label: 'JSON Schema' }]" />
-            <small>{{ tr('文本创作任务仅使用 JSON Schema 严格字段约束。') }}</small>
+              :options="[
+                { value: 'text', label: tr('不支持') },
+                { value: 'json_schema', label: 'JSON Schema' },
+                { value: 'json_schema_prompt', label: tr('JSON Schema（兼容模式）') },
+              ]" />
+            <small v-if="outputMode === 'json_schema_prompt'">{{ tr('同时把字段定义写入提示词，适用于未按 Schema 返回字段的网关。') }}</small>
           </label>
         </div>
 
@@ -883,10 +927,10 @@ onUnmounted(() => window.removeEventListener('keydown', onWindowKeydown))
             </label>
           </div>
         </section>
-        <section v-if="selectedCategoryId === 'voice_design'" class="pricing-editor">
-          <span class="pricing-title">{{ tr('音色设计费用（元 / 输出秒）') }}</span>
+        <section v-if="selectedCategoryId === 'voice_design' || Boolean(ERASURE_PRICING_TYPES[selectedCategoryId])" class="pricing-editor">
+          <span class="pricing-title">{{ ERASURE_PRICING_TYPES[selectedCategoryId] ? tr('按秒计费（元 / 秒）') : tr('音色设计费用（元 / 输出秒）') }}</span>
           <div class="pricing-grid">
-            <label><span>{{ tr('每秒单价') }}</span><input v-model.number="voiceDesignPrice" name="voice-design-price" type="number" required min="0" step="any" /></label>
+            <label><span>{{ tr('每秒单价') }}</span><input v-model.number="voiceDesignPrice" :name="ERASURE_PRICING_TYPES[selectedCategoryId] ? 'erasure-price' : 'voice-design-price'" type="number" required min="0" step="any" /></label>
           </div>
         </section>
         <section v-if="selectedCategoryId === 'asr'" class="pricing-editor"><span class="pricing-title">{{ tr('语音识别费用（元 / 分钟）') }}</span><div class="pricing-grid"><label><span>{{ tr('每分钟单价') }}</span><input v-model.number="asrPrice" aria-label="ASR price per minute" type="number" min="0" step="0.001" /></label></div></section>
@@ -947,7 +991,7 @@ onUnmounted(() => window.removeEventListener('keydown', onWindowKeydown))
         <section class="pricing-editor">
           <span class="pricing-title">{{ tr('收费倍率（1=原价，0.9=9折，大于 1=加价倍数）') }}</span>
           <div class="pricing-grid">
-            <label><span>{{ tr('收费倍率') }}</span><input v-model.number="discountPricing.discount" type="number" min="0.01" step="0.01" required /></label>
+            <label><span>{{ tr('收费倍率') }}</span><input v-model="discountPricing.discount" name="billing-multiplier" type="text" inputmode="decimal" required /></label>
             <label><span>{{ tr('折扣描述（可选）') }}</span><input v-model="discountPricing.description" type="text" :placeholder="tr('例如：限时9折')" /></label>
           </div>
         </section>
@@ -1058,15 +1102,6 @@ onUnmounted(() => window.removeEventListener('keydown', onWindowKeydown))
 .model-form-grid input:-webkit-autofill,
 .model-form-grid input:-webkit-autofill:hover,
 .model-form-grid input:-webkit-autofill:focus { border-color: var(--app-border-strong); -webkit-text-fill-color: var(--app-text); caret-color: var(--app-text); box-shadow: 0 0 0 1000px var(--app-surface-muted) inset; }
-.json-capability-field { display: flex !important; min-height: 64px; flex-direction: row; align-items: center; justify-content: space-between; gap: 16px !important; padding: 12px 14px; border: 1px solid var(--app-border); border-radius: 12px; background: var(--app-surface-muted); }
-.json-capability-copy { display: grid; gap: 4px; }
-.json-capability-copy strong { color: var(--app-text); font-size: 11px; }
-.json-capability-copy small { color: var(--app-text-muted); font-size: 9px; line-height: 1.5; }
-.model-form-grid .json-capability-field > input { position: relative; width: 38px; min-width: 38px; height: 22px; min-height: 22px; margin: 0; padding: 0; border: 0; border-radius: 999px; appearance: none; background: var(--app-border-strong); cursor: pointer; transition: background .16s ease; }
-.model-form-grid .json-capability-field > input::after { position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: var(--app-surface); box-shadow: 0 1px 4px rgb(0 0 0 / 24%); content: ''; transition: transform .16s ease; }
-.model-form-grid .json-capability-field > input:checked { background: var(--app-accent); }
-.model-form-grid .json-capability-field > input:checked::after { transform: translateX(16px); }
-.model-form-grid .json-capability-field > input:focus-visible { outline: 2px solid var(--app-accent); outline-offset: 2px; box-shadow: none; }
 .input-with-icon { position: relative; display: flex; align-items: center; }
 .input-with-icon > svg { position: absolute; left: 11px; z-index: 1; color: var(--app-text-muted); }
 .input-with-icon > input { padding-left: 34px; }

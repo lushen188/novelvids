@@ -10,6 +10,10 @@ from schemas.remake_visible_refs import RemakeShot, RemakeShortStoryboard
 from services.remake.asset_validation import render_remake_assets
 
 
+class RemakeOutputFormatError(ValueError):
+    """The response did not contain the requested asset or shot fields."""
+
+
 def decoded(value):
     if isinstance(value, str):
         text = value.strip()
@@ -50,30 +54,84 @@ def _inventory_sections(reply):
     return sections
 
 
+def _valid_appearances(spans):
+    if not isinstance(spans, list):
+        return None
+    return [
+        span
+        for span in spans
+        if isinstance(span, dict)
+        and all(isinstance(span.get(k), (int, float)) and math.isfinite(span[k]) for k in ('start_seconds', 'end_seconds'))
+    ]
+
+
 def delivered_assets(reply, snapshot, language, aspect_ratio):
     data = _inventory_sections(reply)
+    groups = ('characters', 'scenes', 'objects')
+    if not isinstance(data, dict) or not any(isinstance(data.get(group), list) for group in groups):
+        raise RemakeOutputFormatError("视频分析模型未返回资产清单，请检查模型的视频输入。")
     inventory = {}
     name_limit = Asset._meta.fields_map["canonical_name"].max_length
-    for group in ('characters', 'scenes', 'objects'):
-        entries = data.get(group) if isinstance(data, dict) else None
-        entries = unpack_asset_rows(entries, {'name','description','label','visual_fields','appearances'})
+    for group in groups:
+        entries = data.get(group)
+        entries = unpack_asset_rows(entries, {'name', 'description', 'design', 'label', 'visual_fields', 'appearances', 'variants'})
         rows = []
         for entry in entries if isinstance(entries, list) else ():
             if not isinstance(entry, dict) or not isinstance(entry.get('name'), str) or not entry['name'].strip():
                 continue
+            base_name = entry['name'].strip()[:name_limit]
             visual = entry.get('visual_fields')
+            has_design = isinstance(entry.get('design'), str) and bool(entry['design'].strip())
+            summary_desc = entry['description'].strip() if isinstance(entry.get('description'), str) else ''
+            design_prose = entry['design'].strip() if has_design else summary_desc
             row = {
-                'name': entry['name'].strip()[:name_limit],
-                'description': entry['description'] if isinstance(entry.get('description'), str) else '',
+                'name': base_name,
+                'description': design_prose,
                 'visual_fields': {k: v for k, v in visual.items() if isinstance(v, str)} if isinstance(visual, dict) else {},
             }
+            if has_design and summary_desc:
+                row['summary_description'] = summary_desc
             if isinstance(entry.get('label'), str):
                 row['label'] = entry['label']
-            spans = entry.get('appearances')
-            if isinstance(spans, list):
-                row['appearances'] = [span for span in spans if isinstance(span,dict) and
-                    all(isinstance(span.get(k), (int,float)) and math.isfinite(span[k]) for k in ('start_seconds','end_seconds'))]
+            spans = _valid_appearances(entry.get('appearances'))
+            if spans is not None:
+                row['appearances'] = spans
             rows.append(row)
+
+            raw_variants = entry.get('variants')
+            if group == 'characters' and isinstance(raw_variants, list):
+                seen_vnames = set()
+                for v in raw_variants:
+                    if not isinstance(v, dict) or not isinstance(v.get('name'), str):
+                        continue
+                    v_name = v['name'].strip().lstrip('#').strip()
+                    if '#' in v_name:
+                        v_name = v_name.rsplit('#', 1)[-1].strip()
+                    if not v_name or v_name.casefold() == base_name.casefold() or v_name.casefold() in seen_vnames:
+                        continue
+                    v_has_design = isinstance(v.get('design'), str) and bool(v['design'].strip())
+                    v_summary = v['description'].strip() if isinstance(v.get('description'), str) else ''
+                    v_design = v['design'].strip() if v_has_design else v_summary
+                    v_visual_raw = v.get('visual_fields')
+                    v_visual = {k: val for k, val in v_visual_raw.items() if isinstance(val, str)} if isinstance(v_visual_raw, dict) else {}
+                    if not v_design and not v_visual:
+                        continue
+                    seen_vnames.add(v_name.casefold())
+                    prefix_budget = max(1, name_limit - len(v_name) - 1)
+                    v_row = {
+                        'name': f"{base_name[:prefix_budget]}#{v_name}",
+                        'description': v_design,
+                        'visual_fields': v_visual,
+                        'label': row.get('label', '人物'),
+                    }
+                    if v_summary:
+                        v_row['summary_description'] = v_summary
+                    if isinstance(v.get('change_reason'), str) and v['change_reason'].strip():
+                        v_row['change_reason'] = v['change_reason'].strip()
+                    v_spans = _valid_appearances(v.get('appearances'))
+                    if v_spans is not None:
+                        v_row['appearances'] = v_spans
+                    rows.append(v_row)
         inventory[group] = rows
     return render_remake_assets(inventory, snapshot, language, aspect_ratio)
 
@@ -93,6 +151,16 @@ def raw_shot(value):
                              'asset_name': name, 'visual_description': ref.get('visual_description') if isinstance(ref.get('visual_description'), str) else ''})
     return {'source_prompt_text':text or json.dumps(value,ensure_ascii=False,indent=2),
             'asset_refs':refs, 'actions':[], 'transition':''}
+
+
+def structured_shot_reply(reply, *, batch=False):
+    value = decoded(reply)
+    if batch:
+        if not isinstance(value, dict) or not isinstance(value.get('shots'), list):
+            raise RemakeOutputFormatError("视频分析模型未返回分镜列表，请检查模型的视频输入。")
+    elif not isinstance(value, dict) or not (value.keys() & (RemakeShot.model_fields.keys() | {'prompt'})):
+        raise RemakeOutputFormatError("视频分析模型未返回分镜字段，请检查模型的视频输入。")
+    return value
 
 
 def delivered_shot(reply):

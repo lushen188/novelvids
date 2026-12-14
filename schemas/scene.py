@@ -2,12 +2,15 @@
 from utils.messages import localized_message
 # 生成视频分镜
 
-from pydantic import BaseModel, Field, ConfigDict, field_validator, model_validator
+from pydantic import BaseModel, Field, PositiveInt, ConfigDict, field_validator, model_validator
 from typing import Any, Literal, Optional
 from math import isclose
 from schemas._base import BaseResponse
 from services.oss import resolve_media_url
 from utils.enums import AssetTypeEnum, TaskStatusEnum
+
+
+MAX_SHOT_DURATION_SECONDS = 45
 
 
 # ===========================
@@ -120,7 +123,7 @@ class ScenePromptSegment(BaseModel):
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
-    duration: float = Field(gt=0, le=30, allow_inf_nan=False)
+    duration: float = Field(gt=0, le=MAX_SHOT_DURATION_SECONDS, allow_inf_nan=False)
     description: str = Field(min_length=1)
     shot_size_and_camera: str = Field(min_length=1)
     visual_prose: str = Field(min_length=1)
@@ -351,6 +354,11 @@ class SceneGenerateCreate(BaseModel):
     chapter_id: int = Field(..., description="所属章节")
 
 # --- 输入 Schema (In-bound) ---
+
+class SceneArchiveChange(BaseModel):
+    scene_ids: list[PositiveInt] = Field(min_length=1)
+    action: Literal['archive', 'restore']
+
 
 class SceneCreate(SceneFullProperties):
     """创建请求：chapter_id 必填"""

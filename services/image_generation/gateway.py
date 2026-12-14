@@ -7,13 +7,14 @@ from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
+from services.platform.call_errors import platform_error_text, response_error_body
 
 from services.image_generation.adapters import (
     ImageGenerationInput,
     image_protocol_adapter,
 )
 from services.image_generation.uploads import image_uploads
-from utils.image_protocol import ImageApiProtocol
+from utils.image_protocol import ImageApiProtocol, is_cat_media_api
 
 logger = logging.getLogger(__name__)
 
@@ -156,14 +157,19 @@ async def generate_images(
     """Generate images through a backend-configured provider protocol."""
     # Only media used by a model leaves the workstation.
     images = (extra_body or {}).get("image")
-    if images and api_protocol == ImageApiProtocol.novelvids.value:
+    cat_api = is_cat_media_api(api_protocol, api_key, base_url)
+    if images and cat_api:
         from services.oss.studio_client import studio_client
-        studio = studio_client(None, base_url=base_url, api_key=api_key)
-        if not studio:
-            raise ImageGenerationError("本地捷元乐AIGC的平台密钥尚未配置")
+        from services.video.base import VideoProviderError
+
         refs = [images] if isinstance(images, str) else images
-        resolved = [await studio.resolve_for_generation(ref) for ref in refs]
-        extra_body = {**extra_body, "image":resolved[0] if isinstance(images, str) else resolved}
+        try:
+            studio = studio_client(None, base_url=base_url, api_key=api_key)
+            if not studio:
+                raise ImageGenerationError("本地捷元乐AIGC的平台密钥尚未配置", submission_uncertain=False)
+            extra_body = {**extra_body, "image": [await studio.resolve(ref) for ref in refs]}
+        except VideoProviderError as exc:
+            raise ImageGenerationError(str(exc), submission_uncertain=False) from exc
     elif images and api_protocol in {ImageApiProtocol.openrouter_compatible.value, ImageApiProtocol.volcengine_ark.value}:
         # A directly configured provider cannot resolve Cat account-private references.
         from services.oss.studio_client import inline_local_image
@@ -180,6 +186,7 @@ async def generate_images(
             output_format=output_format,
             quality=quality,
             extra_body=extra_body,
+            cat_api=cat_api,
         )
     )
     endpoint = _endpoint(base_url, prepared.path)
@@ -198,9 +205,9 @@ async def generate_images(
         if api_protocol == ImageApiProtocol.novelvids.value:
             from services.billing.platform import begin_platform_image
             platform_call = await begin_platform_image(base_url, model, api_key)
-        async with httpx.AsyncClient(timeout=timeout, follow_redirects=api_protocol != ImageApiProtocol.novelvids.value) as client:
+        async with httpx.AsyncClient(timeout=timeout, follow_redirects=not cat_api) as client:
             headers = {"Authorization": f"Bearer {api_key}"}
-            if api_protocol == ImageApiProtocol.novelvids.value:
+            if cat_api:
                 from uuid import uuid4
                 headers["X-NovelVids-Capabilities"] = "pixel_tier_images"
                 headers["Idempotency-Key"] = str(platform_call.request_key if platform_call else uuid4())
@@ -232,6 +239,10 @@ async def generate_images(
 
     request_id = _request_id(response)
     if response.status_code >= 400:
+        if cat_api:
+            raise ImageGenerationError(platform_error_text(response_error_body(response), secret=api_key,
+                status=response.status_code, request_id=response.headers.get("x-cat-request-id") or request_id),
+                submission_uncertain=response.status_code not in {400, 401, 402, 403, 404, 413, 415, 422, 429})
         provider_error = _http_provider_error(response)
         if provider_error and api_key:
             provider_error = provider_error.replace(api_key, '[redacted]')
@@ -266,6 +277,14 @@ async def generate_images(
         )
         raise ImageGenerationError("生图供应商返回了无法解析的响应") from exc
 
+    if cat_api and isinstance(payload, dict):
+        error_payload = payload if payload.get("error") or payload.get("success") is False or payload.get("status") == "failed" else None
+        items = payload.get("data")
+        if not error_payload and isinstance(items, list) and items and all(isinstance(i, dict) and i.get("error") for i in items):
+            error_payload = {"errors": items}
+        if error_payload:
+            raise ImageGenerationError(platform_error_text(error_payload, secret=api_key,
+                request_id=response.headers.get("x-cat-request-id") or request_id))
     error_code, original_status, payload_request_id = _payload_error(payload)
     request_id = request_id or payload_request_id
     if error_code:

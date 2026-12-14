@@ -39,6 +39,10 @@ class AiModelConfigProperties(BaseModel):
     supports_tool_calls: bool = Field(False, description="是否支持多轮工具调用")
     text_api: Literal["chat_completions", "responses"] = "chat_completions"
     supports_strict_output: bool = Field(False, description="是否支持 response_format=json_schema 且 strict=true")
+    schema_in_prompt: bool = Field(
+        False,
+        description="是否把 JSON Schema 同时写进提示词；用于不实际执行 strict 的第三方网关",
+    )
     max_context_characters: Optional[int] = Field(
         None,
         description="四层业务消息允许的最大总字符数",
@@ -108,12 +112,16 @@ class AiModelConfigOut(AiModelConfigProperties, BaseResponse):
     is_active: bool = Field(..., description="是否启用")
     concurrency: int = Field(..., description="并发数")
     supports_json_output: bool = Field(False, description="是否支持结构化 JSON 输出")
+    schema_in_prompt: bool = Field(
+        False,
+        description="是否把 JSON Schema 同时写进提示词",
+    )
     max_context_characters: Optional[int] = Field(
         None,
         description="四层业务消息允许的最大总字符数",
         ge=1,
     )
-    api_protocol: ImageApiProtocol = Field(
+    api_protocol: str = Field(
         ImageApiProtocol.openai_compatible,
         description="模型接口协议",
     )
@@ -161,6 +169,7 @@ class VideoGenerationCapabilitiesOut(BaseModel):
     supports_audio: bool = Field(..., description="是否支持生成同步音频")
     max_reference_images: int = Field(..., description="最多参考图片数量")
     max_reference_videos: int = Field(..., description="最多参考视频数量")
+    reference_audio_without_output_toggle: bool = False
     max_reference_audios: int = Field(..., description="最多参考音频数量")
     reference_video_duration_max: int = Field(..., description="单个参考视频最长时长（秒）")
     reference_video_total_duration_max: int = Field(..., description="参考视频总时长上限（秒）")

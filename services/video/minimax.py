@@ -12,9 +12,11 @@ from urllib.parse import quote
 import httpx
 from services.platform.http_contract import check_upstream_response, public_task_error
 
+from services.video.cat_recovery import submission_options
 from services.video.base import BaseVideoGenerator, VideoProviderError
 from services.video.capabilities import capabilities_for
 from services.video.content import prepare_video_content
+from services.video.public_media import native_video_content
 from services.video.provider_http import (
     http_provider_error,
     last_frame_url as provider_last_frame_url,
@@ -99,7 +101,7 @@ class MiniMaxH3Generator(BaseVideoGenerator):
 
         payload: dict[str, Any] = {
             "model": self.config.model,
-            "content": prepared.items,
+            "content": (await native_video_content(self.config, kwargs.get("team_id"), prepared)).items,
             "resolution": _resolution(
                 str(kwargs.get("resolution") or capabilities.default_resolution)
             ),
@@ -134,7 +136,7 @@ class MiniMaxH3Generator(BaseVideoGenerator):
             payload["resolution"],
             payload["ratio"],
         )
-        async with httpx.AsyncClient(timeout=30) as client:
+        async with httpx.AsyncClient(timeout=30, **submission_options(self.config, kwargs)) as client:
             try:
                 response = await client.post(url, headers=headers, json=payload)
             except httpx.HTTPError as exc:

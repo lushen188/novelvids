@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { modelDuration } from '@/shared/videoDuration'
 import { tr } from '@/i18n'
+import { videoRecoveryLabel } from '@/shared/videoRecovery'
 
 import type { NodeProps } from '@vue-flow/core'
 import type { MaterialMention, MaterialMentionMode, MaterialMentionOption } from '../components/materialMentionTypes'
@@ -30,10 +31,12 @@ import {
   type ShotProjectDefaults,
   type ShotWorkbenchConfig,
 } from '../config/shotConfig'
+import { rememberVideoSettings } from '../config/generationPreferences'
 import { registerWorkbenchPromptAction } from '../prompt/promptActionRegistry'
 import { registerWorkbenchNodeRun } from '../run/nodeRunRegistry'
 import { promptEditorFromData, workbenchPromptEditorKey } from '../prompt/promptEditor'
 import { sceneHasRunningVideo } from '../graph/videoVersions'
+import { deduplicateReferenceMedia, referencesMatch, sceneReferenceFromNode, shotCompletedActiveVideo } from '../graph/sceneReferenceMediaSync'
 import { videoAspectRatio, videoCoverUrl, videoPixelSize, videoResolution } from '../graph/videoMedia'
 import { useWorkbenchStore } from '../store/workbenchStore'
 import { estimateVideoCost } from '@/shared/modelPricing'
@@ -53,7 +56,7 @@ const projectDefaults = computed<ShotProjectDefaults>(() => (
 ) || { aspectRatio: '9:16', resolution: '720p' })
 const description = ref('')
 const prompt = ref('')
-const config = ref<ShotWorkbenchConfig>(normalizeShotConfig(scene.value, projectDefaults.value))
+const config = ref<ShotWorkbenchConfig>(normalizeShotConfig(scene.value, projectDefaults.value, videoModels.value))
 const saving = ref(false)
 const optimizing = ref(false)
 let optimization: AbortController | undefined
@@ -64,6 +67,7 @@ const activePromptModel = computed(() => {
   return [...modelPromptTexts(scene.value)].find(([, text]) => text === scene.value.prompt)?.[0] || ''
 })
 const sheetExcluded = computed(() => scene.value.metadata?.storyboard_sheet_excluded === true)
+const hasSheetImage = computed(() => Boolean(sheetReference(scene.value)))
 function renderPrompt(value: string, model: string, source = scene.value, excluded = sheetExcluded.value) {
   return config.value.useLastFrame ? plainPrompt(value, source) : boundPrompt(value, source, model, excluded)
 }
@@ -79,7 +83,7 @@ watch([scene, projectDefaults], ([value, defaults], [previous]) => {
   const preserveInput = previous?.id === value.id && previous.prompt === value.prompt &&
     previous.metadata?.video_prompt_model === value.metadata?.video_prompt_model
   description.value = value.description || ''
-  const next = normalizeShotConfig(value, defaults)
+  const next = normalizeShotConfig(value, defaults, videoModels.value)
   if (!videoModels.value.some(item => item.config_id === next.modelType)) next.modelType = videoModels.value[0]?.config_id || null
   config.value = next
   if (!preserveInput) prompt.value = renderPrompt(value.prompt || '', activePromptModel.value, value)
@@ -130,7 +134,7 @@ const mediaSizeLabel = computed(() => {
   return [resolution, declaredRatio, pixelSize].filter(Boolean).join(' · ')
 })
 function mediaKindForNode(node: WorkbenchNode): MaterialMentionOption['mediaKind'] {
-  if (node.kind === 'video_media' || node.kind === 'video_result') return 'video'
+  if (node.kind === 'video_media' || node.kind === 'video_result' || node.kind === 'shot') return 'video'
   if (node.kind === 'audio_media' || node.kind === 'audio_reference') return 'audio'
   if (node.kind === 'image_media' || node.kind === 'digital_human') return 'image'
   if (node.kind === 'asset') {
@@ -146,6 +150,8 @@ function previewUrlForNode(node: WorkbenchNode) {
     const image = asset ? assetSelectedImageCandidates(asset).at(0) : undefined
     return image?.previewUrl || image?.thumbnailUrl || image?.url || ''
   }
+  if (node.kind === 'shot') return shotCompletedActiveVideo(node, store.videos)?.url || ''
+  if (node.kind === 'video_result') return (node.data.video as Video | undefined)?.url || ''
   if (node.kind === 'digital_human')
     return (node.data.resource as { image_url?: string } | undefined)?.image_url || ''
   if (node.kind === 'audio_reference')
@@ -186,8 +192,13 @@ const materialOptions = computed<MaterialMentionOption[]>(() => disambiguateMate
     if (!source) return []
     const mediaKind = mediaKindForNode(source)
     const previewUrl = previewUrlForNode(source)
+    const reference = sceneReferenceFromNode(source, store.videos)
+    const syntax = typeof source.data.reference_syntax === 'string' && source.data.reference_syntax
+      ? source.data.reference_syntax
+      : reference ? videoReferenceMentionSyntax(reference) : undefined
     const base = {
       nodeKey: source.key,
+      ...(syntax ? { syntax } : {}),
       name: source.title.trim() || source.key,
       sourceName: source.title.trim() || source.key,
       prompt: promptForNode(source),
@@ -225,7 +236,13 @@ const materialMentions = computed<MaterialMention[]>(() => {
         mode: referenceMode(edge, source),
       }))
   }))
+  const connectedRefs = referenceEdges.value.flatMap((edge) => {
+    const source = store.nodeByKey(edge.source)
+    const reference = source ? sceneReferenceFromNode(source, store.videos) : null
+    return reference ? [reference] : []
+  })
   const refs = withBlockingReference(scene.value, sceneMedia(scene.value, sheetExcluded.value))
+    .filter(reference => !connectedRefs.some(item => referencesMatch(item, reference)))
   const text = activePromptModel.value ? genericPrompt(scene.value) + '\n' + prompt.value : prompt.value
   const saved = referencedVideoMedia(text, refs)
     .map(reference => ({
@@ -241,7 +258,10 @@ const materialMentions = computed<MaterialMention[]>(() => {
     }))
   return [...connected, ...saved]
 })
-const editorMaterials = computed(() => [...materialOptions.value, ...materialMentions.value.filter(item => item.syntax)])
+const editorMaterials = computed(() => [
+  ...materialOptions.value,
+  ...materialMentions.value.filter(item => item.syntax && item.edgeKey.startsWith('saved:')),
+])
 const referenceImageCount = computed(() => materialMentions.value.filter(item => item.mode === 'reference_image').length)
 const referenceVideoCount = computed(() => materialMentions.value.filter(item => item.mode === 'reference_video').length)
 const referenceAudioCount = computed(() => materialMentions.value.filter(item => item.mode === 'reference_audio').length)
@@ -261,6 +281,9 @@ async function save(metadata: Scene['metadata'] = {}, nextPrompt = prompt.value,
   try {
     const nextConfig = normalizedDraftConfig()
     config.value = nextConfig
+    const baseMetadata = source === scene.value
+      ? (store.scenes.find(item => item.id === scene.value.id)?.metadata ?? source.metadata)
+      : source.metadata
     await store.saveScene(scene.value.id, {
       description: description.value,
       prompt: nextPrompt,
@@ -269,7 +292,7 @@ async function save(metadata: Scene['metadata'] = {}, nextPrompt = prompt.value,
         .map(edge => store.nodeByKey(edge.source))
         .filter((node): node is WorkbenchNode => node?.kind === 'asset')
         .map(node => node.id),
-      metadata: patchShotWorkbenchConfig({ ...source.metadata, ...metadata }, nextConfig),
+      metadata: patchShotWorkbenchConfig({ ...baseMetadata, ...metadata }, nextConfig),
     })
   } finally {
     saving.value = false
@@ -290,7 +313,10 @@ function optimizationFacts(): OptimizationFacts {
       return [{assetId: asset.id, label: asset.canonical_name, mentionNames: [asset.canonical_name, ...(asset.aliases || [])],
         imageUrls: assetSelectedImageCandidates(asset).map(item => item.url)}]
     })
-    const references = withBlockingReference(scene.value, sceneMedia(scene.value, sheetExcluded.value))
+    const references = deduplicateReferenceMedia([
+      ...withBlockingReference(scene.value, sceneMedia(scene.value, sheetExcluded.value)),
+      ...store.connectedShotReferenceMedia(scene.value.id),
+    ])
     for (const image of buildVideoInputImageReferences(prompt.value, imageSources, references, selectedModel.value?.capabilities.max_reference_images)) {
       submitted.push({type: 'image', label: image.label})
     }
@@ -390,6 +416,7 @@ async function addLibraryReferences(items: VideoResource[]) {
 
 async function generate() {
   if (!canGenerate.value || config.value.modelType === null) return
+  rememberVideoSettings(config.value, selectedModel.value?.capabilities)
   await save()
   await store.generateVideo(
     scene.value.id,
@@ -427,6 +454,7 @@ registerWorkbenchPromptAction(props.id, {
         if (!Number.isFinite(modelType) || config.value.modelType === modelType) return
         optimization?.abort()
         config.value.modelType = modelType
+        rememberVideoSettings(config.value, selectedModel.value?.capabilities)
         if (activePromptModel.value && activePromptModel.value !== selectedModel.value?.model_type && genericPrompt(scene.value)) {
           void restoreGeneric().catch(error => notice.error(error.message))
         }
@@ -453,13 +481,19 @@ registerWorkbenchPromptAction(props.id, {
       events: {
         'update:duration': (value) => {
           const duration = Number(value)
-          if (Number.isFinite(duration)) config.value.duration = duration
+          if (!Number.isFinite(duration)) return
+          config.value.duration = duration
+          rememberVideoSettings(config.value, selectedModel.value?.capabilities)
         },
         'update:aspectRatio': (value) => {
-          if (typeof value === 'string') config.value.aspectRatio = value as ShotWorkbenchConfig['aspectRatio']
+          if (typeof value !== 'string') return
+          config.value.aspectRatio = value
+          rememberVideoSettings(config.value, selectedModel.value?.capabilities)
         },
         'update:resolution': (value) => {
-          if (typeof value === 'string') config.value.resolution = value as ShotWorkbenchConfig['resolution']
+          if (typeof value !== 'string') return
+          config.value.resolution = value
+          rememberVideoSettings(config.value, selectedModel.value?.capabilities)
         },
       },
     },
@@ -545,8 +579,10 @@ watch([selectedModel, generationMode], ([model]) => {
           :title="tr('视频 {p0}', { p0: String(scene.sequence).padStart(2, '0') })"
           :ratio="displayedVideoRatio"
           :running="activeVideoRunning"
+          :running-label="videoRecoveryLabel(activeVideo)"
+          :failure-label="videoRecoveryLabel(activeVideo)"
           :failed="activeVideoFailed"
-          :error="activeVideoFailed ? tr('视频生成失败') : ''"
+          :error="activeVideoFailed ? String(activeVideo?.metadata?.error || tr('视频生成失败')) : ''"
           :empty-label="tr('视频尚未生成')"
           @metadata="measuredVideoSize = $event"
         />
@@ -569,7 +605,7 @@ watch([selectedModel, generationMode], ([model]) => {
       @focusout="handlePromptFocusOut"
     >
       <template #header-actions>
-        <StoryboardSheetCard v-if="store.projectConfig.storyboard_enabled || scene.metadata?.storyboard_sheet"
+        <StoryboardSheetCard v-if="(store.projectConfig.storyboard_enabled && !hasSheetImage) || (hasSheetImage && sheetExcluded)"
           :scene="scene" :enabled="Boolean(store.projectConfig.storyboard_enabled)" :can-use="sheetExcluded"
           :before-generate="() => save()" @submitted="rememberSheetTask" @updated="useSheet" @use="useSheet(scene)" />
       </template>

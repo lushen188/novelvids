@@ -75,14 +75,15 @@ describe('reasoning parameter controls', () => {
 })
 
 it.each([
-  { theme: 'light', jsonOutput: false, strict: true },
-  { theme: 'dark', jsonOutput: true, strict: false },
-])('saves text API and preferred output format in $theme', async ({ theme, strict, jsonOutput }) => {
+  { theme: 'light', strict: true, inPrompt: false, initial: 'json_schema', next: 'json_schema_prompt' },
+  { theme: 'dark', strict: true, inPrompt: true, initial: 'json_schema_prompt', next: 'text' },
+  { theme: 'dark', strict: false, inPrompt: false, initial: 'text', next: 'json_schema' },
+])('loads $initial and saves $next in $theme', async ({ theme, strict, inPrompt, initial, next }) => {
   document.documentElement.dataset.appTheme = theme
   baseMocks()
   vi.spyOn(api, 'configs').mockResolvedValue({ data: { items: [{ id: 32, name: '结构化模型', task_type: 7, task_types: [7],
     scope: 'team', team_id: 9, model: 'structured', api_protocol: 'openai_compatible', base_url: 'https://upstream.invalid', api_key: 'fixture',
-    is_active: true, concurrency: 1, supports_json_output: jsonOutput, supports_strict_output: strict,
+    is_active: true, concurrency: 1, supports_json_output: true, supports_strict_output: strict, schema_in_prompt: inPrompt,
     pricing: { type: 'text', input_price_per_1m: 1, output_price_per_1m: 2 } }] } } as never)
   const update = vi.spyOn(api, 'updateConfig').mockResolvedValue({ data: {} } as never)
   const wrapper = mountPage(teamAdminStore())
@@ -91,13 +92,15 @@ it.each([
     await wrapper.get('[aria-label="编辑配置"]').trigger('click')
     const form = wrapper.get('form.model-modal')
     const format = form.findAllComponents(AppSelect).find((select: VueWrapper<InstanceType<typeof AppSelect>>) => select.props('ariaLabel') === '结构化输出')!
-    expect(format.props('modelValue')).toBe(strict ? 'json_schema' : 'text')
-    format.vm.$emit('update:modelValue', 'json_schema')
+    expect(format.props('modelValue')).toBe(initial)
+    expect(form.find('input[name="schema_in_prompt"]').exists()).toBe(false)
+    format.vm.$emit('update:modelValue', next)
     form.findAllComponents(AppSelect).find((select: VueWrapper<InstanceType<typeof AppSelect>>) => select.props('ariaLabel') === '文本接口')!.vm.$emit('update:modelValue', 'responses')
     await form.trigger('submit')
     await flushPromises()
     expect(update).toHaveBeenCalledWith(32, expect.objectContaining({
-      supports_json_output: true, supports_strict_output: true, text_api: 'responses',
+      supports_json_output: next !== 'text', supports_strict_output: next !== 'text',
+      schema_in_prompt: next === 'json_schema_prompt', text_api: 'responses',
     }))
   } finally {
     wrapper.unmount()
@@ -118,6 +121,29 @@ it('模型设置页不再渲染已移除的开放平台连接入口', async () =
   wrapper.unmount()
 })
 
+it.each(['light', 'dark'])('defaults a new text model to the creation purpose without claiming strict support in %s', async theme => {
+  document.documentElement.dataset.appTheme = theme
+  baseMocks()
+  vi.spyOn(api, 'configs').mockResolvedValue({ data: { items: [] } } as never)
+  const wrapper = mountPage(teamAdminStore())
+  try {
+    await flushPromises()
+    await wrapper.findAll('.model-header-actions button').find(button => button.text() === '添加模型')!.trigger('click')
+    const form = wrapper.get('form.model-modal')
+    expect(form.getComponent(AppMultiSelect).props('modelValue')).toEqual(['7'])
+    expect(form.text()).toContain('剧本、设定和分镜文本使用「创作助手」用途')
+    const format = form.findAllComponents(AppSelect).find((select: VueWrapper<InstanceType<typeof AppSelect>>) => select.props('ariaLabel') === '结构化输出')!
+    expect(format.props('modelValue')).toBe('text')
+    expect(format.props('options')).toEqual([
+      { value: 'text', label: '不支持' },
+      { value: 'json_schema', label: 'JSON Schema' },
+      { value: 'json_schema_prompt', label: 'JSON Schema（兼容模式）' },
+    ])
+  } finally {
+    wrapper.unmount()
+    delete document.documentElement.dataset.appTheme
+  }
+})
 it.each(['light', 'dark'])('GPT Image 型号按 1K/2K/4K 分辨率计价，并保留自定义渠道（%s）', async theme => {
   document.documentElement.dataset.appTheme = theme
   baseMocks()
@@ -307,6 +333,35 @@ describe('ConfigPage 平台配置仅超管可见', () => {
     wrapper.unmount()
     delete document.documentElement.dataset.theme
   })
+
+  it.each([['1.125', 1.125], ['１。２５', 1.25], ['0.005', 0.005]] as const)(
+    '按输入的小数倍率保存 %s，并拒绝无效倍率', async (input, expected) => {
+      baseMocks()
+      vi.spyOn(api, 'configs').mockResolvedValue({ data: { items: [] } } as never)
+      const save = vi.spyOn(api, 'createConfig').mockResolvedValue({ data: {} } as never)
+      const wrapper = mountPage(createPinia())
+      try {
+        await flushPromises()
+        await wrapper.get('.model-config-section button').trigger('click')
+        const multiplier = wrapper.get<HTMLInputElement>('input[name="billing-multiplier"]')
+        const form = wrapper.get('form.model-modal')
+        for (const invalid of ['', '0', '-1', '1..2', '0x10', '1e999']) {
+          await multiplier.setValue(invalid)
+          await form.trigger('submit')
+          expect(save).not.toHaveBeenCalled()
+        }
+        await multiplier.setValue('1.')
+        expect(multiplier.element.value).toBe('1.')
+        await multiplier.setValue(input)
+        await form.trigger('submit')
+        expect(save).toHaveBeenCalledWith(expect.objectContaining({
+          pricing: expect.objectContaining({ discount: expected }),
+        }))
+      } finally {
+        wrapper.unmount()
+      }
+    },
+  )
 
   it.each(['', '0', '0.001'])('任意文本模型保存可选缓存价 %s 并显示失败/加载反馈', async (value) => {
     baseMocks()
@@ -903,4 +958,33 @@ it.each(['dark', 'light'])('selects the Flash preset with only its supported res
   expect(wrapper.get('.pricing-editor').text()).not.toContain('1080p')
   wrapper.unmount()
   delete document.documentElement.dataset.appTheme
+})
+
+
+
+it.each([
+  ['watermark_removal', 'remove_watermark', 13],
+  ['subtitle_removal', 'remove_subtitles', 14],
+] as const)('configures %s model with wenew_erasure protocol and per-second price', async (categoryId, pricingType, taskType) => {
+  baseMocks()
+  vi.spyOn(api, 'configs').mockResolvedValue({ data: { items: [] } } as never)
+  const create = vi.spyOn(api, 'createConfig').mockResolvedValue({ data: {} } as never)
+  const wrapper = mountPage(teamAdminStore())
+  await flushPromises()
+  await wrapper.get(`.model-category-card.is-${categoryId}`).trigger('click')
+  await wrapper.get('.model-config-section > header button').trigger('click')
+  await wrapper.get('input[name="model-config-name"]').setValue(`WeNew ${pricingType}`)
+  await wrapper.get('input[name="model-service-api-key"]').setValue('test-key')
+  await wrapper.get('input[name="erasure-price"]').setValue('0.03')
+  await wrapper.get('form.model-modal').trigger('submit')
+  await flushPromises()
+  expect(create).toHaveBeenCalledWith(expect.objectContaining({
+    task_type: taskType,
+    task_types: [taskType],
+    api_protocol: 'wenew_erasure',
+    base_url: 'https://api.wenew.tv',
+    model: pricingType,
+    pricing: expect.objectContaining({ type: pricingType, billing_unit: 'second', price_per_second: 0.03 }),
+  }))
+  wrapper.unmount()
 })

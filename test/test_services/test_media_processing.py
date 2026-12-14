@@ -270,6 +270,8 @@ async def test_completed_video_uploads_file_stream_without_reading_entire_video(
     import services.oss
     import services.video.duration
     class Response:
+        status_code = 200
+        headers = {}
         async def __aenter__(self): return self
         async def __aexit__(self, *args): pass
         def raise_for_status(self): pass
@@ -307,6 +309,8 @@ async def test_completed_video_keeps_local_file_by_default_without_oss_upload(mo
     import services.video.duration
     from config import Settings
     class Response:
+        status_code = 200
+        headers = {"content-type": "video/mp4"}
         async def __aenter__(self): return self
         async def __aexit__(self, *args): pass
         def raise_for_status(self): pass

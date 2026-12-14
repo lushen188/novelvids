@@ -307,15 +307,22 @@ async def test_生成视频_传递并记录参考图片和视频():
 
 
 @pytest.mark.asyncio
-async def test_wan3_本地参考视频交给适配器临时上传而不依赖媒体公网地址():
+@pytest.mark.parametrize(("model_type", "protocol", "base"), [
+    ("wan_3", "dashscope", "https://workspace.cn-beijing.maas.aliyuncs.com"),
+    ("seedance_2", "volcengine_ark", "https://cat.example/v1"),
+])
+async def test_本地参考视频交给适配器临时上传而不依赖媒体公网地址(monkeypatch, model_type, protocol, base):
+    monkeypatch.setattr("config.settings.STUDIO_PLATFORM_BASE_URL", "https://cat.example/v1")
     local_url = "/media/video-references/motion.mp4"
     scene, config = await _create_scene_with_config(
         prompt=f"使用 {reference_mention_syntax('video', local_url)} 作为动作参考",
-        model_name="wan3",
-        video_model_type="wan_3",
-        api_protocol="dashscope",
-        base_url="https://workspace.cn-beijing.maas.aliyuncs.com",
+        video_model_type=model_type,
+        api_protocol=protocol,
+        base_url=base,
     )
+    if model_type == "seedance_2":
+        config.model, config.api_key = "nv-10", "nv_fixture"
+        await config.save()
     req = VideoGenerateRequest(
         scene_id=scene.id,
         model_config_id=config.id,
@@ -1595,3 +1602,58 @@ async def test_已完成且已有成片_查询状态不会重复下载():
     mock_factory.assert_not_called()
     mock_download.assert_not_called()
     assert refreshed.url == "/media/videos/exists.mp4"
+@pytest.mark.parametrize('imported_kind', ['missing', 'invalid_svg', 'invalid_png'])
+@pytest.mark.parametrize('with_drawable_plan', [False, True])
+async def test_video_falls_back_when_an_imported_blocking_image_cannot_be_used(
+    monkeypatch, tmp_path, imported_kind, with_drawable_plan,
+):
+    import json
+    import httpx
+    from config import settings
+    from prompts.storyboard_sheet_binding import bind_blocking, blocking_rules
+    from services.storyboard.blocking_reference import BLOCKING_ID
+
+    monkeypatch.setattr(settings, 'MEDIA_PATH', str(tmp_path))
+    ext = 'svg' if imported_kind == 'invalid_svg' else 'png'
+    source = '/media/work-packages/' + 'b' * 64 + '.' + ext
+    if imported_kind != 'missing':
+        imported = tmp_path / source.removeprefix('/media/')
+        imported.parent.mkdir()
+        imported.write_bytes(b'not an image')
+
+    marker = reference_mention_syntax('image', BLOCKING_ID)
+    rule = blocking_rules('zh')['general']
+    prompt = bind_blocking('门前递窝头', rule, marker)
+    scene, config = await _create_scene_with_config(prompt=prompt)
+    scene.metadata = {'imported_media': [{'role': 'blocking', 'url': source}]}
+    scene.prompt_params = {'blocking_map': {
+        'orientation': '俯视', 'assets': [{'name': '门', 'x': 40, 'y': 50}] if with_drawable_plan else 7,
+        'cameras': [{'x': 10, 'y': 90, 'target': '门'}],
+    }}
+    await scene.save()
+
+    bodies = []
+    real_client = httpx.AsyncClient
+
+    def upstream(request):
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, json={'id': 'accepted'})
+
+    monkeypatch.setattr(httpx, 'AsyncClient', lambda **kw: real_client(
+        **kw, transport=httpx.MockTransport(upstream)))
+    await video_controller._submit_generation(VideoGenerateRequest(
+        scene_id=scene.id, model_config_id=config.id, generate_audio=False,
+        reference_media=[VideoReferenceMedia(type='image', url=source, mention_url=BLOCKING_ID)],
+    ))
+    parts = bodies[0]['content']
+    images = [part['image_url']['url'] for part in parts if part['type'] == 'image_url']
+    if with_drawable_plan:
+        assert len(images) == 1 and images[0].startswith('data:image/png;base64,')
+        assert '机位' in parts[0]['text']
+    else:
+        assert not images
+        assert '机位' not in parts[0]['text']
+    assert '门前递窝头' in parts[0]['text']
+    assert marker not in parts[0]['text'] and source not in parts[0]['text']
+    await scene.refresh_from_db()
+    assert scene.prompt == prompt
