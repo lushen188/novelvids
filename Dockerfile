@@ -1,6 +1,6 @@
 # 后端镜像：FastAPI + Tortoise ORM（Python 3.12 + uv）
 # 构建：docker build -t novelvids-backend .
-# 国内网络慢时可经 --build-arg 覆盖：UV_IMAGE / PYTHON_IMAGE / UV_INDEX_URL
+# 基础镜像可经 --build-arg 覆盖：UV_IMAGE / PYTHON_IMAGE
 ARG UV_IMAGE=ghcr.io/astral-sh/uv:python3.12-bookworm-slim
 ARG PYTHON_IMAGE=python:3.12-slim
 
@@ -9,18 +9,31 @@ FROM ${UV_IMAGE} AS builder
 WORKDIR /app
 
 # 先只复制依赖清单，利用 Docker 层缓存
-# PyPI 镜像可替换（国内网络慢时改成 https://mirrors.aliyun.com/pypi/simple）
-ARG UV_INDEX_URL=https://pypi.org/simple
+# PyPI 镜像源默认阿里云（二开：部署服务器在国内；海外构建可
+# --build-arg UV_INDEX_URL=https://pypi.org/simple）。
+# 二开：uv.lock 固定了 files.pythonhosted.org 的下载地址，`uv sync --frozen` 下 UV_INDEX_URL
+# 不生效，改为先导出锁文件中的精确版本清单，再经镜像源安装；版本仍由 uv.lock 锁定。
+ARG UV_INDEX_URL=https://mirrors.aliyun.com/pypi/simple
 ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
     UV_INDEX_URL=${UV_INDEX_URL}
 COPY pyproject.toml uv.lock ./
 # 只安装运行时依赖，不安装本项目自身（代码在仓库根目录，运行时直接 import）
-RUN uv sync --frozen --no-dev --no-install-project
+ENV UV_HTTP_TIMEOUT=600
+RUN uv export --frozen --no-dev --no-emit-project --no-hashes -o /tmp/req.txt \
+    && uv venv /app/.venv \
+    && uv pip sync --python /app/.venv/bin/python /tmp/req.txt
 
 FROM ${PYTHON_IMAGE} AS runtime
 
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg fontconfig fonts-noto-cjk openssh-client \
+# 二开：apt 镜像站点默认阿里云（deb.debian.org 在国内服务器很慢或卡死）；
+# 留空则使用官方源，如 --build-arg APT_MIRROR=
+ARG APT_MIRROR=mirrors.aliyun.com
+RUN if [ -n "${APT_MIRROR}" ]; then \
+        sed -i "s@deb.debian.org@${APT_MIRROR}@g; s@security.debian.org@${APT_MIRROR}@g" /etc/apt/sources.list.d/debian.sources 2>/dev/null || true; \
+        sed -i "s@deb.debian.org@${APT_MIRROR}@g; s@security.debian.org@${APT_MIRROR}@g" /etc/apt/sources.list 2>/dev/null || true; \
+    fi \
+    && apt-get update && apt-get install -y --no-install-recommends ffmpeg fontconfig fonts-noto-cjk openssh-client \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
