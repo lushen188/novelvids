@@ -414,7 +414,8 @@ def platform_video_capabilities(raw: object) -> VideoModelCapabilities:
     if (not 1 <= public.duration_min <= public.duration_max <= 3600
             or any(not public.duration_min <= item <= public.duration_max for item in public.duration_choices)
             or public.default_resolution not in public.resolutions or public.default_aspect_ratio not in public.aspect_ratios
-            or public.default_output_format not in public.output_formats or public.output_formats != ["mp4"]
+            or public.default_output_format not in public.output_formats
+            or not public.output_formats or not set(public.output_formats).issubset({"mp4", "mov"})
             or not public.generation_modes or not set(public.generation_modes).issubset(GENERATION_MODES)
             or any(not public.aspect_ratios_by_mode.get(mode)
                    or not set(public.aspect_ratios_by_mode[mode]).issubset(public.aspect_ratios)
