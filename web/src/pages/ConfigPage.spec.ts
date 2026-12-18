@@ -108,8 +108,9 @@ it.each([
   }
 })
 
-it('模型设置页不再渲染已移除的开放平台连接入口', async () => {
+it('模型设置页的开放平台连接入口不对非超级管理员渲染', async () => {
   baseMocks()
+  const platformSpy = vi.spyOn(api, 'studioPlatform')
   vi.spyOn(api, 'configs').mockResolvedValue({ data: { items: [] } } as never)
   const pinia = createPinia()
   useAuthStore(pinia).$patch({ enabled: false })
@@ -118,7 +119,15 @@ it('模型设置页不再渲染已移除的开放平台连接入口', async () =
   expect(wrapper.get('.model-header-actions').text()).toBe('添加模型')
   expect(wrapper.text()).not.toContain('连接开放平台')
   expect(wrapper.text()).not.toContain('平台账户')
+  expect(platformSpy).not.toHaveBeenCalled()
   wrapper.unmount()
+  const teamWrapper = mountPage(teamAdminStore())
+  await flushPromises()
+  expect(teamWrapper.get('.model-header-actions').text()).toBe('添加模型')
+  expect(teamWrapper.text()).not.toContain('一键授权连接')
+  expect(teamWrapper.find('[data-test="one-click-platform-auth"]').exists()).toBe(false)
+  expect(platformSpy).not.toHaveBeenCalled()
+  teamWrapper.unmount()
 })
 
 it.each(['light', 'dark'])('defaults a new text model to the creation purpose without claiming strict support in %s', async theme => {

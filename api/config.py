@@ -1,12 +1,20 @@
 from utils.messages import localized_message
-from fastapi import APIRouter, Depends, HTTPException, Response
-from pydantic import BaseModel
+import re
+from fastapi import APIRouter, Body, Depends, HTTPException, Response
+from pydantic import BaseModel, Field, SecretStr, field_validator
 
 from auth.deps import AuthContext, get_auth_context, require_roles, require_super_admin
 from config import settings
 from controllers.config import ai_model_config_controller, general_config_controller
 from models.config import AiModelConfig
-from services.studio_platform import SYNC_SCOPE
+from services.studio_platform import (
+    SYNC_SCOPE,
+    platform_account,
+    platform_connection_status,
+    poll_platform_authorization,
+    start_platform_authorization,
+    sync_platform_models,
+)
 from schemas.config import (
     AiModelConfigCreate,
     AiModelConfigOut,
@@ -32,6 +40,7 @@ from utils.enums import (
 )
 from utils.page import QueryParams, get_list_params
 from utils.response_format import PaginationResponse, ResponseSchema
+from schemas.platform_billing import PlatformAccountOut
 from schemas.visual_style import CustomVisualStyleInput
 
 router = APIRouter()
@@ -71,11 +80,81 @@ def _mask_official_key(item: AiModelConfigOut, ctx: AuthContext) -> AiModelConfi
 
 class GroupToggleInput(BaseModel):
     is_active: bool
+
+
+class PlatformKeyInput(BaseModel):
+    api_key: SecretStr
+
+    @field_validator("api_key")
+    @classmethod
+    def validate_api_key(cls, value: SecretStr) -> SecretStr:
+        raw = value.get_secret_value().strip()
+        if not re.fullmatch(r"(?:sk-|nv_)[A-Za-z0-9._-]{4,240}", raw):
+            raise ValueError("Invalid platform API Key")
+        return SecretStr(raw)
+
+
+class PlatformAuthorizeStartInput(BaseModel):
+    return_to: str | None = Field(default=None, max_length=1024)
+
+
+class PlatformAuthorizePollInput(BaseModel):
+    session_id: str = Field(min_length=8, max_length=128)
+
+
 async def require_studio_owner(ctx: AuthContext = Depends(require_super_admin)) -> None:
     if settings.DEPLOYMENT_ROLE != "studio":
         raise HTTPException(404)
     if not ctx.is_super_admin:
         raise HTTPException(403, localized_message("仅超级管理员可执行此操作"))
+
+
+_STUDIO_OWNER = Depends(require_studio_owner)
+
+
+@router.get("/studio-platform", dependencies=[_STUDIO_OWNER])
+async def get_studio_platform(response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return ResponseSchema(data=await platform_connection_status())
+
+
+@router.get("/studio-platform/account", dependencies=[_STUDIO_OWNER], response_model=ResponseSchema[PlatformAccountOut])
+async def get_platform_account(response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return ResponseSchema(data=await platform_account())
+
+
+@router.put("/studio-platform", dependencies=[_STUDIO_OWNER])
+async def set_studio_platform(payload: PlatformKeyInput, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return ResponseSchema(data=await sync_platform_models(payload.api_key.get_secret_value()))
+
+
+@router.get("/studio-platform/image-tariff/{config_id}", dependencies=[_STUDIO_OWNER])
+async def get_platform_image_tariff(config_id: int):
+    from services.studio_platform import platform_image_tariff
+    return ResponseSchema(data=await platform_image_tariff(config_id))
+
+
+@router.post("/studio-platform/sync", dependencies=[_STUDIO_OWNER])
+async def sync_studio_platform(response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return ResponseSchema(data=await sync_platform_models())
+
+
+@router.post("/studio-platform/authorize/start", dependencies=[_STUDIO_OWNER])
+async def start_studio_platform_authorize(
+    response: Response,
+    payload: PlatformAuthorizeStartInput | None = Body(default=None),
+):
+    response.headers["Cache-Control"] = "no-store"
+    return ResponseSchema(data=await start_platform_authorization(payload.return_to if payload else None))
+
+
+@router.post("/studio-platform/authorize/poll", dependencies=[_STUDIO_OWNER])
+async def poll_studio_platform_authorize(payload: PlatformAuthorizePollInput, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return ResponseSchema(data=await poll_platform_authorization(payload.session_id))
 
 
 def _serialize_enum(enum_cls) -> list[dict]:
@@ -322,6 +401,40 @@ async def patch_config(config_id: int, config: AiModelConfigPatch, ctx: AuthCont
     if is_synced_override and "pricing" in config.model_fields_set and "local_pricing_override" not in config.model_fields_set:
         instance.local_pricing_override = True
         await instance.save(update_fields=["local_pricing_override", "updated_at"])
+    return ResponseSchema(data=_mask_official_key(AiModelConfigOut.model_validate(instance), ctx))
+
+
+@router.post("/{config_id}/reset-platform-pricing", summary="恢复平台同步模型的默认基准价格", dependencies=[_STUDIO_OWNER], response_model=ResponseSchema[AiModelConfigOut])
+async def reset_platform_model_pricing(config_id: int, ctx: AuthContext = _ADMIN):
+    instance = await ai_model_config_controller.get(config_id)
+    if instance.scope != SYNC_SCOPE:
+        raise HTTPException(409, "仅平台同步模型可恢复平台基准价格")
+    restored = instance.platform_pricing
+    if not restored:
+        from services.platform.catalog import public_tariff
+        from services.studio_platform import _entry_group_key, _read_platform_catalog
+
+        _, _, _, catalog = await _read_platform_catalog()
+        matched = next(
+            (
+                entry
+                for entry in catalog.data
+                if entry.id == instance.model
+                and (not instance.group_key or instance.group_key == "default" or _entry_group_key(entry) == instance.group_key)
+            ),
+            None,
+        )
+        if matched and matched.pricing:
+            restored = public_tariff(matched.pricing)
+            if matched.video_model_type and (matched.pricing or {}).get("type") == "video":
+                unit = (matched.pricing or {}).get("billing_unit", "token")
+                restored["billing_unit"] = "per_video" if unit == "call" else unit
+    if not restored:
+        raise HTTPException(409, "暂未记录该渠道的平台基准价格，请点击上方「同步模型」后再试")
+    instance.platform_pricing = dict(restored)
+    instance.pricing = dict(restored)
+    instance.local_pricing_override = False
+    await instance.save(update_fields=["platform_pricing", "pricing", "local_pricing_override", "updated_at"])
     return ResponseSchema(data=_mask_official_key(AiModelConfigOut.model_validate(instance), ctx))
 
 

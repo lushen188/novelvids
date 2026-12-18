@@ -358,6 +358,7 @@
     "正在跳转 Cat API 授权页…": "Redirecting to Cat API authorization…",
     "一键授权并同步模型": "Authorize & sync models",
     "或手动配置通用密钥": "Or configure a universal key manually",
+    "在 Cat API「API Keys」创建用于「捷元乐AIGC工作台」的全平台通用密钥并粘贴至此处。": "Create an ungrouped universal key for \"JYL AIGC Studio\" in Cat API \"API Keys\" and paste it here.",
     "前往获取 API Key": "Get an API Key",
     "显示密钥": "Show API key",
     "隐藏密钥": "Hide API key",

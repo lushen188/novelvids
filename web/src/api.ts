@@ -2,7 +2,7 @@ import type { SheetHistory } from '@/shared/storyboardSheetHistory'
 import { generationRequest, finishGenerationRequest } from '@/shared/generationRequests'
 
 import { tr } from '@/i18n'
-import type { BillingQueryFilters, EmailTemplateItem, ProjectOverview, PublicSystemSettings, RegisterInput } from './types'
+import type { BillingQueryFilters, EmailTemplateItem, ModelPricing, ProjectOverview, PublicSystemSettings, RegisterInput } from './types'
 import type { BillingStatement, BillingStatementFilters, BillingStatementParties } from './types'
 import { diagnosticScope, recordRequestFailure, diagnosticReport, type DiagnosticEntry } from '@/shared/diagnostics'
 import { downloadFile, saveBlob } from '@/shared/downloadFile'
@@ -601,6 +601,16 @@ export const api = {
   workbenchCapabilities: () => request<SingleResponse<WorkbenchCapabilities>>('/workbench/capabilities'),
   workbenchBootstrap: (novelId: number, chapterId: number, signal?: AbortSignal) => request<SingleResponse<WorkbenchBootstrap>>(`/workbench/bootstrap${qs({ novel_id: novelId, chapter_id: chapterId })}`, signal ? { signal } : undefined),
   configs: () => request<PaginationResponse<AiModelConfig>>('/config?page=1&page_size=1000'),
+  studioPlatform: () => request<SingleResponse<{ connected: boolean; key_management_url?: string }>>('/config/studio-platform'),
+  studioPlatformAccount: () => request<SingleResponse<{ balance: string; currency: string; recharge_url: string }>>('/config/studio-platform/account'),
+  connectStudioPlatform: (key: string) => request<SingleResponse<{ synced: number; groups?: number; unsupported?: Record<string, string> }>>('/config/studio-platform', { method: 'PUT', body: JSON.stringify({ api_key: key }) }),
+  startStudioPlatformAuth: (returnTo?: string) => request<SingleResponse<{ session_id: string; authorize_url: string; expires_in: number }>>('/config/studio-platform/authorize/start', {
+    method: 'POST',
+    ...(returnTo ? { body: JSON.stringify({ return_to: returnTo }) } : {}),
+  }),
+  pollStudioPlatformAuth: (sessionId: string) => request<SingleResponse<{ status: 'pending' | 'expired' | 'connected'; synced?: number; groups?: number; key_name?: string; unsupported?: Record<string, string> }>>('/config/studio-platform/authorize/poll', { method: 'POST', body: JSON.stringify({ session_id: sessionId }) }),
+  platformImageTariff: (id: number) => request<SingleResponse<ModelPricing>>(`/config/studio-platform/image-tariff/${id}`),
+  syncStudioPlatform: () => request<SingleResponse<{ synced: number; groups?: number; unsupported?: Record<string, string> }>>('/config/studio-platform/sync', { method: 'POST' }),
   imageGenerationModels: () => request<SingleResponse<ImageGenerationModel[]>>('/config/image-generation/models'),
   videoGenerationModels: () => request<SingleResponse<VideoGenerationModel[]>>('/config/video-generation/models'),
   generationCapabilities: () => request<SingleResponse<GenerationCapabilities>>('/config/generation/capabilities'),
@@ -652,6 +662,7 @@ export const api = {
     method: 'POST',
     body: JSON.stringify(data),
   }),
+  resetPlatformModelPricing: (id: number) => request<SingleResponse<AiModelConfig>>(`/config/${id}/reset-platform-pricing`, { method: 'POST' }),
   createConfig: (data: Partial<AiModelConfig>) => request<SingleResponse<AiModelConfig>>('/config', { method: 'POST', body: JSON.stringify(data) }),
   updateConfig: (id: number, data: Partial<AiModelConfig>) => request<SingleResponse<AiModelConfig>>(`/config/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
   activateConfig: (id: number) => request<SingleResponse<AiModelConfig>>(`/config/${id}/activate`, { method: 'POST' }),

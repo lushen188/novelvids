@@ -8,6 +8,8 @@ import ConfigPage from './ConfigPage.vue'
 import { api } from '@/api'
 import { useAuthStore } from '@/features/auth/authStore'
 import { formatGroupRateBadge, toGroupedSelectOption } from '@/shared/groupedModelOptions'
+import { notice } from '@/shared/notice'
+import { platformAuthNavigation } from '@/shared/platformAuthRedirect'
 
 vi.mock('@/shared/notice', () => ({ notice: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }))
 
@@ -31,12 +33,14 @@ describe('ConfigPage 2-pane grouped matrix & grouped AppSelect', () => {
       data: { ai_task_type: [{ value: 4, label: '视频生成' }], image_model_type: [], video_model_type: [] },
     } as never)
     vi.spyOn(api, 'generationCapabilities').mockResolvedValue({ data: { image: {}, video: {} } } as never)
+    vi.spyOn(api, 'studioPlatform').mockResolvedValue({ code: 0, message: '', data: { connected: true, key_management_url: '' } })
 
     const items = [
       {
         id: 101,
         name: '即梦 SD 2.5 视频',
         model: 'jm8-sd-2.5',
+        scope: 'studio_platform',
         task_type: 4,
         task_types: [4],
         api_protocol: 'novelvids',
@@ -54,6 +58,7 @@ describe('ConfigPage 2-pane grouped matrix & grouped AppSelect', () => {
         id: 102,
         name: 'HappyWan 万相 2.6',
         model: 'happywan-2.6-i2v',
+        scope: 'studio_platform',
         task_type: 4,
         task_types: [4],
         api_protocol: 'novelvids',
@@ -71,11 +76,14 @@ describe('ConfigPage 2-pane grouped matrix & grouped AppSelect', () => {
     vi.spyOn(api, 'configs').mockResolvedValue({ data: { items } } as never)
     const setDefaultSpy = vi.spyOn(api, 'setDefaultConfig').mockResolvedValue({ data: { ...items[1], is_default: true } } as never)
     const toggleGroupSpy = vi.spyOn(api, 'toggleConfigGroup').mockResolvedValue({ data: { group_key: 'grp-29', updated: 1, is_active: false } } as never)
+    const syncSpy = vi.spyOn(api, 'syncStudioPlatform')
 
     const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/settings', component: ConfigPage }] })
     const wrapper = mount(ConfigPage, { global: { plugins: [pinia, router], components: { AppButton } } })
     await flushPromises()
 
+    // Should NOT auto-fire blocking sync when synced models already exist
+    expect(syncSpy).not.toHaveBeenCalled()
 
     await wrapper.get('.model-category-card.is-video').trigger('click')
     await flushPromises()
@@ -252,6 +260,230 @@ describe('ConfigPage 2-pane grouped matrix & grouped AppSelect', () => {
 
 
 
+  it('exposes one-click Cat API authorization ONLY to super-admins and hides platform controls from team admins', async () => {
+    const makeTestRouter = () => createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }],
+    })
+    vi.spyOn(api, 'enums').mockResolvedValue({
+      data: { ai_task_type: [{ value: 4, label: '视频生成' }], image_model_type: [], video_model_type: [] },
+    } as never)
+    vi.spyOn(api, 'generalConfig').mockResolvedValue({ code: 0, message: '', data: { id: 1, prompt_language: 'zh', created_at: '', updated_at: '' } })
+    vi.spyOn(api, 'generationCapabilities').mockResolvedValue({ data: { image: {}, video: {} } } as never)
+    vi.spyOn(api, 'configs').mockResolvedValue({
+      code: 0,
+      message: '',
+      data: { items: [], pagination: { total: 0, page: 1, page_size: 1000, pages: 1 } },
+    })
+    vi.spyOn(api, 'studioPlatform').mockResolvedValue({
+      code: 0,
+      message: '',
+      data: { connected: false, key_management_url: 'http://127.0.0.1:8080/v1/cat/studio-entry?action=keys' },
+    })
+
+    // 1. Team admin (non-super-admin) cannot see ANY Cat API connection / one-click auth button
+    const teamPinia = createPinia()
+    setActivePinia(teamPinia)
+    const teamAuth = useAuthStore(teamPinia)
+    teamAuth.$patch({
+      enabled: true,
+      deploymentRole: 'studio',
+      activeTeamId: 1,
+      memberships: [{ team_id: 1, team_name: 'Team', role: 'admin' }],
+      user: { id: 2, username: 'team_admin', nickname: 'TeamAdmin', avatar_url: '', is_super_admin: false },
+    })
+    const teamWrapper = mount(ConfigPage, {
+      global: { plugins: [teamPinia, makeTestRouter()] },
+    })
+    await flushPromises()
+    expect(teamWrapper.find('[data-test="one-click-platform-auth"]').exists()).toBe(false)
+    expect(teamWrapper.text()).not.toContain('一键授权连接')
+    expect(teamWrapper.text()).not.toContain('连接开放平台')
+    teamWrapper.unmount()
+
+    // 2. Super-admin sees One-Click Connect, redirects in current tab (NEVER a detached popup browser window), and auto-consumes return callback
+    const startSpy = vi.spyOn(api, 'startStudioPlatformAuth').mockResolvedValue({
+      code: 0,
+      message: '',
+      data: {
+        session_id: 'sess-demo-12345',
+        authorize_url: 'http://localhost:3100/authorize-studio?return_to=http%3A%2F%2Flocalhost%3A3000%2F%23%2Fsettings&session=sess-demo-12345',
+        expires_in: 600,
+      },
+    })
+    const pollSpy = vi.spyOn(api, 'pollStudioPlatformAuth').mockResolvedValue({
+      code: 0,
+      message: '',
+      data: { status: 'connected', synced: 232, groups: 28, key_name: '捷元乐AIGC工作台（一键授权）' },
+    })
+    const openSpy = vi.spyOn(window, 'open')
+    const redirectSpy = vi.spyOn(platformAuthNavigation, 'redirectTo').mockImplementation(() => {})
+
+    const superRouter = makeTestRouter()
+    await superRouter.push('/settings')
+    await superRouter.isReady()
+
+    const superPinia = createPinia()
+    setActivePinia(superPinia)
+    const superAuth = useAuthStore(superPinia)
+    superAuth.$patch({
+      enabled: true,
+      deploymentRole: 'studio',
+      user: { id: 1, username: 'super_admin', nickname: 'SuperAdmin', avatar_url: '', is_super_admin: true },
+    })
+    const superWrapper = mount(ConfigPage, {
+      attachTo: document.body,
+      global: { plugins: [superPinia, superRouter] },
+    })
+    await flushPromises()
+
+    const authBtn = superWrapper.find('[data-test="one-click-platform-auth"]')
+    expect(authBtn.exists()).toBe(true)
+    await authBtn.trigger('click')
+    await flushPromises()
+
+    expect(startSpy).toHaveBeenCalledOnce()
+    expect(startSpy.mock.calls[0]?.[0]).toContain('#/settings')
+    expect(openSpy).not.toHaveBeenCalled()
+    expect(redirectSpy).toHaveBeenCalledWith(
+      'http://localhost:3100/authorize-studio?return_to=http%3A%2F%2Flocalhost%3A3000%2F%23%2Fsettings&session=sess-demo-12345',
+    )
+
+    // 3. Simulate Cat API redirecting back (回跳) to /#/settings?cat_auth_session=sess-demo-12345
+    await superRouter.push({ path: '/settings', query: { cat_auth_session: 'sess-demo-12345' } })
+    await flushPromises()
+
+    expect(pollSpy).toHaveBeenCalledWith('sess-demo-12345')
+    expect(superRouter.currentRoute.value.query.cat_auth_session).toBeUndefined()
+    expect(notice.success).toHaveBeenCalledWith('已完成一键授权并同步 232 个平台模型')
+    superWrapper.unmount()
+  })
+
+  it('supports token-billed image pricing, flexible video reference image/video pricing, and restoring synced platform prices', async () => {
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/models', component: ConfigPage }] })
+    await router.push('/models')
+    await router.isReady()
+
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const auth = useAuthStore(pinia)
+    auth.$patch({
+      enabled: true,
+      deploymentRole: 'studio',
+      user: { id: 1, username: 'admin', nickname: 'Admin', avatar_url: '', is_super_admin: true },
+    })
+
+    vi.spyOn(api, 'enums').mockResolvedValue({
+      data: { ai_task_type: [{ value: 2, label: '生图' }, { value: 4, label: '视频' }], image_model_type: [], video_model_type: [] },
+    } as never)
+    vi.spyOn(api, 'generationCapabilities').mockResolvedValue({ data: { image: {}, video: {} } } as never)
+    vi.spyOn(api, 'studioPlatform').mockResolvedValue({ code: 0, message: '', data: { connected: true, key_management_url: '' } })
+
+    const syncedItems: any[] = [
+      {
+        id: 501,
+        name: 'Gemini Nano Banana 生图',
+        model: 'gemini-3-pro-image-preview',
+        scope: 'studio_platform',
+        task_type: 2,
+        task_types: [2],
+        image_model_type: 'nano_banana_pro',
+        api_protocol: 'novelvids',
+        is_active: true,
+        local_pricing_override: true,
+        concurrency: 5,
+        group_id: 24,
+        group_key: 'grp-24',
+        group_name: 'Gemini 原生4K生图',
+        platform_pricing: { type: 'image', currency: 'CNY', prices: { '1K': 0.225, '4K': 0.225 } },
+        pricing: { type: 'image', currency: 'CNY', prices: { '1K': 0.25, '4K': 0.35 }, discount: 1.2 },
+      },
+      {
+        id: 502,
+        name: 'Seedance 2.5 视频',
+        model: 'doubao-seedance-2-5',
+        scope: 'studio_platform',
+        task_type: 4,
+        task_types: [4],
+        video_model_type: 'seedance_2_5',
+        api_protocol: 'novelvids',
+        is_active: true,
+        concurrency: 3,
+        group_id: 32,
+        group_key: 'grp-32',
+        group_name: 'Seedance 2.5 视频',
+        pricing: { type: 'video', currency: 'CNY', billing_unit: 'token', prices: { '720p': 12, '1080p': 16 }, discount: 1 },
+      },
+    ]
+    vi.spyOn(api, 'configs').mockResolvedValue({ data: { items: syncedItems } } as never)
+    const updateSpy = vi.spyOn(api, 'updateConfig').mockResolvedValue({ data: syncedItems[0] } as never)
+    const resetSpy = vi.spyOn(api, 'resetPlatformModelPricing').mockResolvedValue({
+      code: 0,
+      message: 'ok',
+      data: { ...syncedItems[0], local_pricing_override: false, pricing: syncedItems[0].platform_pricing },
+    })
+
+    const wrapper = mount(ConfigPage, { attachTo: document.body, global: { plugins: [pinia, router], components: { AppButton } } })
+    await flushPromises()
+
+    // 1. Switch to Image category -> switch synced image model to Token billing & verify Restore Platform Price button
+    await wrapper.get('.model-category-card.is-image').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('本地定价')
+    await wrapper.findAll('button').find(btn => btn.text() === '编辑本地价格')!.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('平台同步基准价：')
+    expect(wrapper.find('[data-test="restore-platform-pricing"]').exists()).toBe(true)
+
+    await wrapper.get('[data-test="image-mode-token"]').trigger('click')
+    await wrapper.get('input[name="image-token-input-price"]').setValue('1.5')
+    await wrapper.get('input[name="image-token-output-price"]').setValue('12')
+    await wrapper.get('input[name="billing-multiplier"]').setValue('1.25')
+    await wrapper.get('form.model-modal').trigger('submit')
+    await flushPromises()
+
+    expect(updateSpy).toHaveBeenLastCalledWith(501, {
+      pricing: expect.objectContaining({
+        type: 'image',
+        billing_unit: 'token',
+        input_price_per_1m: 1.5,
+        output_price_per_1m: 12,
+        discount: 1.25,
+      }),
+    })
+
+    // Reopen & test Restore Platform Pricing
+    await wrapper.findAll('button').find(btn => btn.text() === '编辑本地价格')!.trigger('click')
+    await wrapper.get('[data-test="restore-platform-pricing"]').trigger('click')
+    await flushPromises()
+    expect(resetSpy).toHaveBeenCalledWith(501)
+    await wrapper.get('form.model-modal header button').trigger('click')
+
+    // 2. Switch to Video category -> expand Reference Video & Reference Image pricing on a token-billed video model
+    await wrapper.get('.model-category-card.is-video').trigger('click')
+    await flushPromises()
+    await wrapper.findAll('button').find(btn => btn.text() === '编辑本地价格')!.trigger('click')
+    await flushPromises()
+
+    await wrapper.get('[data-test="enable-video-ref-pricing"]').trigger('click')
+    await wrapper.get('[data-test="enable-video-image-pricing"]').trigger('click')
+    await wrapper.get('form.model-modal').trigger('submit')
+    await flushPromises()
+
+    expect(updateSpy).toHaveBeenLastCalledWith(502, {
+      pricing: expect.objectContaining({
+        type: 'video',
+        billing_unit: 'token',
+        prices: { '720p': 12, '1080p': 16 },
+        video_reference_prices: { '720p': 12, '1080p': 16 },
+        input_image: { first_free: 1, price_per_image: 0 },
+      }),
+    })
+
+    wrapper.unmount()
+  })
+
   it('sorts channel groups and models by group_multiplier ascending before group_id', async () => {
     const pinia = createPinia()
     setActivePinia(pinia)
@@ -266,6 +498,7 @@ describe('ConfigPage 2-pane grouped matrix & grouped AppSelect', () => {
       data: { ai_task_type: [{ value: 1, label: '对话' }], image_model_type: [], video_model_type: [] },
     } as never)
     vi.spyOn(api, 'generationCapabilities').mockResolvedValue({ data: { image: {}, video: {} } } as never)
+    vi.spyOn(api, 'studioPlatform').mockResolvedValue({ code: 0, message: '', data: { connected: true, key_management_url: '' } })
 
     vi.spyOn(api, 'configs').mockResolvedValue({
       data: {
@@ -274,6 +507,7 @@ describe('ConfigPage 2-pane grouped matrix & grouped AppSelect', () => {
             id: 201,
             name: '高倍率老分组模型',
             model: 'high-rate-model',
+            scope: 'studio_platform',
             task_type: 1,
             task_types: [1],
             api_protocol: 'novelvids',
@@ -289,6 +523,7 @@ describe('ConfigPage 2-pane grouped matrix & grouped AppSelect', () => {
             id: 202,
             name: '无倍率分组模型',
             model: 'no-rate-model',
+            scope: 'studio_platform',
             task_type: 1,
             task_types: [1],
             api_protocol: 'novelvids',
@@ -304,6 +539,7 @@ describe('ConfigPage 2-pane grouped matrix & grouped AppSelect', () => {
             id: 203,
             name: '福利低倍率新分组模型',
             model: 'welfare-model',
+            scope: 'studio_platform',
             task_type: 1,
             task_types: [1],
             api_protocol: 'novelvids',

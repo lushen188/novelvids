@@ -2,6 +2,8 @@
 import { tr } from '@/i18n'
 
 import { computed, nextTick, onMounted, onUnmounted, ref, useId, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { ElDialog } from 'element-plus'
 import '@/features/resource-library/dialog.css'
 import {
   Bot,
@@ -17,6 +19,7 @@ import {
   Pencil,
   Plus,
   Power,
+  RefreshCw,
   Search,
   Server,
   Settings2,
@@ -32,9 +35,11 @@ import AppMultiSelect from '@/components/AppMultiSelect.vue'
 import AppIconTile from '@/components/AppIconTile.vue'
 import AppSelect from '@/components/AppSelect.vue'
 import AppSwitch from '@/components/AppSwitch.vue'
+import StudioPlatformAccount from '@/components/StudioPlatformAccount.vue'
 import { api } from '@/api'
 import { formatGroupRateBadge, formatGroupShortName, formatModelPricingSummary } from '@/shared/groupedModelOptions'
 import { defaultPricing } from '@/shared/modelPricing'
+import { platformAuthNavigation } from '@/shared/platformAuthRedirect'
 import { useAuthStore } from '@/features/auth/authStore'
 import { appConfirm, appConfirmState } from '@/shared/confirmDialog'
 import { notice } from '@/shared/notice'
@@ -171,6 +176,163 @@ const statusFilter = ref<'all' | 'active' | 'inactive'>('all')
 
 const auth = useAuthStore()
 const platform = computed(() => auth.deploymentRole === 'platform')
+const route = useRoute()
+const router = useRouter()
+const canConnectPlatform = computed(() => !platform.value && auth.isSuperAdmin)
+const platformConnected = ref(false)
+const platformKeyManagementUrl = ref('')
+const platformKeyRevision = ref(0)
+const platformBusy = ref(false)
+const showPlatformKey = ref(false)
+const revealPlatformKey = ref(false)
+const showPlatformAccount = ref(false)
+const platformKey = ref('')
+const platformError = ref('')
+const authorizingPlatform = ref(false)
+let consumingAuthReturn = false
+let initialLoad: Promise<void> | undefined
+
+function buildCurrentSettingsReturnUrl(): string {
+  if (typeof window === 'undefined') return ''
+  try {
+    const current = new URL(window.location.href)
+    current.searchParams.delete('cat_auth_session')
+    current.searchParams.delete('cat_auth_cancelled')
+    if (current.hash.startsWith('#/')) {
+      const rawHash = current.hash.slice(1)
+      const qIdx = rawHash.indexOf('?')
+      const hashPath = qIdx >= 0 ? rawHash.slice(0, qIdx) : rawHash
+      const hashParams = new URLSearchParams(qIdx >= 0 ? rawHash.slice(qIdx + 1) : '')
+      hashParams.delete('cat_auth_session')
+      hashParams.delete('cat_auth_cancelled')
+      const qs = hashParams.toString()
+      current.hash = '#' + hashPath + (qs ? '?' + qs : '')
+    } else if (!current.hash && route.path) {
+      current.hash = '#' + route.path
+    }
+    return current.toString()
+  } catch {
+    return ''
+  }
+}
+
+async function stripPlatformAuthQueryParams() {
+  const nextQuery = { ...route.query }
+  let changed = false
+  if ('cat_auth_session' in nextQuery) {
+    delete nextQuery.cat_auth_session
+    changed = true
+  }
+  if ('cat_auth_cancelled' in nextQuery) {
+    delete nextQuery.cat_auth_cancelled
+    changed = true
+  }
+  if (changed) {
+    await router.replace({ query: nextQuery })
+  }
+}
+
+async function consumePlatformAuthReturnQuery() {
+  if (!canConnectPlatform.value || consumingAuthReturn) return
+  const cancelled = String(route.query.cat_auth_cancelled || '').trim()
+  const sid = String(route.query.cat_auth_session || '').trim()
+  if (cancelled && !sid) {
+    await stripPlatformAuthQueryParams()
+    return
+  }
+  if (!sid) return
+  consumingAuthReturn = true
+  authorizingPlatform.value = true
+  platformBusy.value = true
+  platformError.value = ''
+  try {
+    await stripPlatformAuthQueryParams()
+    const { data } = await api.pollStudioPlatformAuth(sid)
+    if (data.status === 'connected') {
+      platformConnected.value = true
+      platformKeyRevision.value += 1
+      platformKey.value = ''
+      showPlatformKey.value = false
+      await initialLoad
+      configs.value = (await api.configs()).data.items
+      notice.success(tr('已完成一键授权并同步 {p0} 个平台模型', { p0: data.synced ?? 0 }))
+      return
+    }
+    platformError.value = tr('一键授权会话已过期，请重新点击授权或手动粘贴 API Key')
+    notice.error(platformError.value)
+  } catch (error) {
+    platformError.value = error instanceof Error ? error.message : tr('一键授权状态核验失败，请重试或手动粘贴 API Key')
+    notice.error(platformError.value)
+  } finally {
+    authorizingPlatform.value = false
+    platformBusy.value = false
+    consumingAuthReturn = false
+  }
+}
+
+async function startOneClickPlatformAuth() {
+  if (!canConnectPlatform.value || platformBusy.value || authorizingPlatform.value) return
+  platformError.value = ''
+  authorizingPlatform.value = true
+  try {
+    const returnTo = buildCurrentSettingsReturnUrl()
+    const { data } = await api.startStudioPlatformAuth(returnTo || undefined)
+    platformAuthNavigation.redirectTo(data.authorize_url)
+  } catch (error) {
+    authorizingPlatform.value = false
+    platformError.value = error instanceof Error ? error.message : tr('暂时无法连接开放平台发起一键授权，请稍后重试或手动填写 API Key')
+    if (!showPlatformKey.value) notice.error(platformError.value)
+  }
+}
+
+async function synchronizePlatform(key?: string, automatic = false) {
+  if (platformBusy.value) return
+  platformBusy.value = true
+  platformError.value = ''
+  try {
+    const { data } = key ? await api.connectStudioPlatform(key) : await api.syncStudioPlatform()
+    platformConnected.value = true
+    if (key) platformKeyRevision.value += 1
+    if (key) {
+      platformKey.value = ''
+      revealPlatformKey.value = false
+      showPlatformKey.value = false
+    }
+    await initialLoad
+    configs.value = (await api.configs()).data.items
+    if (data.unsupported) {
+      const channels = Object.entries(data.unsupported).map(([id, type]) => `${id} (${type})`).join('、')
+      notice.info(tr('已同步 {p0} 个平台模型，当前版本尚不支持：{p1}', { p0: data.synced, p1: channels }))
+    } else if (!automatic) notice.success(tr('已同步 {p0} 个平台模型', { p0: data.synced }))
+  } catch (error) {
+    platformError.value = error instanceof Error ? error.message : tr('平台模型同步失败')
+    if (!automatic && !showPlatformKey.value) notice.error(platformError.value)
+  } finally {
+    platformBusy.value = false
+  }
+}
+
+function closePlatformDialog() {
+  if (platformBusy.value) return
+  authorizingPlatform.value = false
+  showPlatformKey.value = false
+  revealPlatformKey.value = false
+  platformKey.value = ''
+  platformError.value = ''
+}
+
+async function initializePlatform() {
+  try {
+    const [{ data }] = await Promise.all([api.studioPlatform(), initialLoad])
+    platformConnected.value = data.connected
+    platformKeyManagementUrl.value = data.key_management_url || ''
+    if (platformConnected.value && !configs.value.some(item => item.scope === 'studio_platform')) {
+      await synchronizePlatform(undefined, true)
+    }
+  } catch {
+    platformError.value = tr('暂时无法读取平台连接状态')
+  }
+}
 // 平台级配置仅超管可见；团队管理员只看到/管理本团队自定义配置
 const isTeamAdmin = computed(() => auth.role === 'admin' && !auth.isSuperAdmin)
 function canManage(item: AiModelConfig) {
@@ -179,7 +341,7 @@ function canManage(item: AiModelConfig) {
   return item.scope === 'team'
 }
 function canToggle(item: AiModelConfig) {
-  return canManage(item)
+  return canManage(item) || (canConnectPlatform.value && item.scope === 'studio_platform')
 }
 const showCreate = ref(false)
 const creating = ref(false)
@@ -319,6 +481,7 @@ const imageProtocolOptions = computed(() => {
     { value: 'openai_compatible', label: tr('OpenAI 兼容（GPT Image / 中转服务）') },
     { value: 'openrouter_compatible', label: tr('OpenRouter 兼容（/images）') },
     { value: 'volcengine_ark', label: tr('火山方舟 Seedream') },
+    { value: 'novelvids', label: 'Cat API' },
   ]
   return allowed ? allowed.flatMap(value => options.filter(option => option.value === value)) : options
 })
@@ -354,6 +517,7 @@ const inputImagePricing = ref({ first_free: 1, price_per_image: 0 })
 const videoRefPrices = ref<Record<string, number>>({})
 const localRefVideoEnabled = ref(false)
 const localRefImageEnabled = ref(false)
+const resettingSyncedPrice = ref(false)
 const discountPricing = ref({ discount: '1', description: '' })
 const pixelTierLabels: Record<string, string> = {
   low: '不超过 261 万像素', high_capped: '超过 261 万至 463 万像素',
@@ -484,6 +648,7 @@ function taskLabel(value: number) {
 }
 
 function protocolLabel(value: string) {
+  if (value === 'novelvids') return 'Cat API'
   if (value === 'wenew_erasure') return 'WeNew'
   if (value === 'volcengine_mediakit') return 'AI MediaKit'
   if (value === 'autodl') return 'AutoDL ComfyUI'
@@ -507,6 +672,7 @@ const videoProtocolOptions = computed(() => {
 })
 const selectedVideoProtocol = computed(() => videoProtocolOptions.value.find(option => option.value === form.value.api_protocol))
 const selectedVideoProtocolHint = computed(() => {
+  if (form.value.api_protocol === 'novelvids') return tr('使用平台的 /v1 地址、视频模型 ID 和 API Key。')
   if (form.value.video_model_type === 'minimax_h3_autodl') {
     return tr('填写 ComfyUI 分组 Token；模型名称填写工作流 ID。支持参考图和音频，不支持参考视频或首尾帧。')
   }
@@ -643,6 +809,37 @@ function openEdit(item: AiModelConfig) {
   showCreate.value = true
 }
 
+async function resetSyncedPricingToPlatform() {
+  const id = editingConfigId.value
+  if (!id || resettingSyncedPrice.value) return
+  resettingSyncedPrice.value = true
+  try {
+    const { data } = await api.resetPlatformModelPricing(id)
+    configs.value = configs.value.map(row => (row.id === id ? { ...row, ...data } : row))
+    openEdit(data)
+    notice.success(tr('已恢复该渠道的平台同步基准价格'))
+  } catch (error) {
+    notice.error((error as Error).message)
+  } finally {
+    resettingSyncedPrice.value = false
+  }
+}
+
+async function importPlatformImageTariff() {
+  const id = editingConfigId.value
+  if (!id) return
+  try {
+    const { data } = await api.platformImageTariff(id)
+    if (!showCreate.value || editingConfigId.value !== id) return
+    editedBillingUnit.value = data.billing_unit
+    tierPrices.value = { ...data.prices }
+    inputImagePricing.value = data.input_image ?? { first_free: 0, price_per_image: 0 }
+    discountPricing.value = { discount: String(data.discount ?? 1), description: data.discount_description ?? '' }
+  } catch (error) {
+    notice.error((error as Error).message)
+  }
+}
+
 function changeImageModelType() {
   if (!imageProtocolOptions.value.some(option => option.value === form.value.api_protocol)) {
     const first = imageProtocolOptions.value[0]
@@ -653,6 +850,10 @@ function changeImageModelType() {
 function changeVideoModelType() {
   if (!form.value.video_model_type) return
   const preset = VIDEO_MODEL_PRESETS[form.value.video_model_type]
+  if (form.value.api_protocol === 'novelvids' && videoProtocolOptions.value.some(option => option.value === form.value.api_protocol)) {
+    applyVideoPricingPreset()
+    return
+  }
   form.value.base_url = preset.baseUrl
   form.value.model = preset.model
   form.value.api_protocol = preset.protocol
@@ -927,12 +1128,23 @@ watch(showCreate, async open => {
     return
   }
   dialogTrigger?.focus()
-  dialogTrigger = null
+    dialogTrigger = null
 })
+
+watch(
+  () => [route.query.cat_auth_session, route.query.cat_auth_cancelled],
+  () => {
+    void consumePlatformAuthReturnQuery()
+  },
+)
 
 onMounted(() => {
   window.addEventListener('keydown', onWindowKeydown)
-  void load()
+  initialLoad = load()
+  if (canConnectPlatform.value) {
+    void initializePlatform()
+    void consumePlatformAuthReturnQuery()
+  }
 })
 onUnmounted(() => {
   window.removeEventListener('keydown', onWindowKeydown)
@@ -948,10 +1160,94 @@ onUnmounted(() => {
         <p>{{ tr('按模态与渠道分组精细化管理文本、生图、异步视频、去水印/去字幕、画质增强与语音模型。') }}</p>
       </div>
       <div class="model-header-actions">
+        <AppButton v-if="canConnectPlatform && platformConnected" variant="secondary" size="lg" type="button" aria-haspopup="dialog" @click="showPlatformAccount = true">{{ tr('平台账户') }}</AppButton>
+        <AppButton v-if="canConnectPlatform" variant="secondary" size="lg" type="button" class="one-click-auth-header-btn" :loading="authorizingPlatform" :disabled="platformBusy" data-test="one-click-platform-auth" @click="startOneClickPlatformAuth()"><Zap :size="16" />{{ tr('一键授权连接') }}</AppButton>
+        <AppButton v-if="canConnectPlatform" variant="secondary" size="lg" type="button" :disabled="platformBusy" aria-haspopup="dialog" @click="showPlatformKey = true"><KeyRound :size="16" />{{ tr(platformConnected ? '更换平台 API Key' : '连接开放平台') }}</AppButton>
+        <AppButton v-if="canConnectPlatform && platformConnected" variant="secondary" size="lg" type="button" :loading="platformBusy" @click="synchronizePlatform()"><RefreshCw :size="16" />{{ tr('同步模型') }}</AppButton>
         <AppButton variant="primary" size="lg" type="button" @click="openCreate()"><Plus :size="16" />{{ tr('添加模型') }}</AppButton>
       </div>
-    </header>
+     </header>
 
+    <template v-if="canConnectPlatform">
+      <ElDialog class="resource-library-dialog" :model-value="showPlatformKey"
+        :title="tr(platformConnected ? '更换平台 API Key' : '连接开放平台')" width="min(480px, calc(100vw - 32px))"
+        align-center append-to-body destroy-on-close :show-close="!platformBusy"
+        :close-on-click-modal="!platformBusy" :close-on-press-escape="!platformBusy"
+        @update:model-value="closePlatformDialog">
+        <div class="platform-connect-dialog-body">
+          <div class="platform-one-click-card">
+            <div class="platform-one-click-card__head">
+              <span class="platform-one-click-card__icon" aria-hidden="true"><Zap :size="17" /></span>
+              <div class="platform-one-click-card__copy">
+                <div class="platform-one-click-card__title-row">
+                  <strong>{{ tr('一键授权连接') }}</strong>
+                  <span class="platform-one-click-card__badge">{{ tr('推荐 · 免复制') }}</span>
+                </div>
+                <p>{{ tr('跳转至 Cat API 确认授权后自动回跳并同步全部模型；旧密钥误删也可一键恢复。') }}</p>
+              </div>
+            </div>
+            <AppButton
+              variant="primary"
+              type="button"
+              block
+              class="platform-one-click-btn"
+              :loading="authorizingPlatform"
+              :disabled="platformBusy"
+              data-test="dialog-one-click-auth"
+              @click="startOneClickPlatformAuth()"
+            >
+              <Zap :size="15" />{{ tr(authorizingPlatform ? '正在跳转 Cat API 授权页…' : '一键授权并同步模型') }}
+            </AppButton>
+          </div>
+
+          <div class="platform-connect-divider"><span>{{ tr('或手动配置通用密钥') }}</span></div>
+
+          <form class="platform-connection" @submit.prevent="platformKey.trim() && synchronizePlatform(platformKey.trim())">
+            <div class="platform-connection__field">
+              <label for="studio-platform-key">{{ tr('平台 API Key') }}</label>
+              <div class="platform-key-input-wrap">
+                <KeyRound :size="15" class="platform-key-input__icon" aria-hidden="true" />
+                <input
+                  id="studio-platform-key"
+                  v-model="platformKey"
+                  :type="revealPlatformKey ? 'text' : 'password'"
+                  placeholder="sk-..."
+                  autocomplete="off"
+                  spellcheck="false"
+                  maxlength="256"
+                  name="platform-api-key"
+                  aria-describedby="studio-platform-key-help"
+                  required
+                  :disabled="platformBusy"
+                />
+                <button
+                  type="button"
+                  class="platform-key-input__toggle"
+                  :aria-label="tr(revealPlatformKey ? '隐藏密钥' : '显示密钥')"
+                  :disabled="platformBusy"
+                  @click="revealPlatformKey = !revealPlatformKey"
+                >
+                  <EyeOff v-if="revealPlatformKey" :size="15" />
+                  <Eye v-else :size="15" />
+                </button>
+              </div>
+            </div>
+            <p id="studio-platform-key-help" class="platform-connection-help">{{ tr('在 Cat API「API Keys」创建用于「捷元乐AIGC工作台」的全平台通用密钥并粘贴至此处。') }}
+              <a v-if="platformKeyManagementUrl" :href="platformKeyManagementUrl" target="_blank" rel="noopener noreferrer" class="platform-connection-link">{{ tr('前往获取 API Key') }}<span aria-hidden="true">↗</span></a>
+            </p>
+            <p v-if="platformError" class="platform-connection-error" role="alert">{{ platformError }}</p>
+            <footer class="platform-connection-footer">
+              <AppButton variant="secondary" :disabled="platformBusy" @click="closePlatformDialog">{{ tr('取消') }}</AppButton>
+              <AppButton variant="primary" type="submit" :disabled="!platformKey.trim()" :loading="platformBusy">{{ tr('保存并同步') }}</AppButton>
+            </footer>
+          </form>
+        </div>
+      </ElDialog>
+      <ElDialog v-model="showPlatformAccount" class="resource-library-dialog" :title="tr('平台账户')"
+        width="min(480px, calc(100vw - 32px))" align-center append-to-body destroy-on-close>
+        <StudioPlatformAccount :account-revision="platformKeyRevision" />
+      </ElDialog>
+    </template>
     <section v-if="isTeamAdmin" class="model-source-banner">
       <div class="model-source-copy">
         <strong>{{ configs.length ? tr('本团队已配置 {p0} 个模型', { p0: configs.length }) : tr('尚未配置团队模型') }}</strong>
@@ -1141,6 +1437,7 @@ onUnmounted(() => {
                   <AppButton variant="secondary" size="sm" icon-only type="button" :aria-label="tr('编辑配置')" :title="tr('编辑配置')" @click="openEdit(item)"><Pencil :size="15" /></AppButton>
                   <AppButton variant="danger" size="sm" icon-only type="button" :aria-label="tr('删除配置')" :title="tr('删除配置')" @click="remove(item)"><Trash2 :size="15" /></AppButton>
                 </span>
+                <AppButton v-else-if="canConnectPlatform && item.scope === 'studio_platform'" variant="secondary" size="sm" @click="openEdit(item)">{{ selectedCategory.id === 'llm' ? tr('本地设置') : tr('编辑本地价格') }}</AppButton>
                 <span v-else class="official-badge" :title="tr('官方配置由平台维护，团队管理员只读')">{{ tr('只读') }}</span>
               </div>
             </article>
@@ -1188,6 +1485,17 @@ onUnmounted(() => {
               <span>{{ tr('平台同步基准价：') }}<strong>{{ formatModelPricingSummary(editingSyncedItem.platform_pricing || editingSyncedItem.pricing) || tr('按渠道实时结算') }}</strong></span>
             </p>
           </div>
+          <AppButton
+            v-if="editingSyncedItem.local_pricing_override"
+            variant="secondary"
+            size="sm"
+            type="button"
+            :loading="resettingSyncedPrice"
+            data-test="restore-platform-pricing"
+            @click="resetSyncedPricingToPlatform"
+          >
+            <RefreshCw :size="13" />{{ tr('恢复平台同步价') }}
+          </AppButton>
         </div>
 
         <div v-if="!editingSyncedPricing" class="model-form-grid">
@@ -1395,6 +1703,7 @@ onUnmounted(() => {
             </div>
           </div>
           <div v-if="editingSyncedPricing && editedBillingUnit !== 'token'" class="pricing-Quick-actions">
+            <AppButton type="button" variant="secondary" size="sm" @click="importPlatformImageTariff">{{ tr('填入该渠道的平台价') }}</AppButton>
             <template v-if="editedBillingUnit !== 'pixel_tier'">
               <button
                 v-for="stdTier in IMAGE_STANDARD_TIERS.filter(t => !(t in tierPrices))"
