@@ -970,6 +970,69 @@ it.each(['dark', 'light'])('selects the Flash preset with only its supported res
 })
 
 
+it.each(['light', 'dark'])('keeps video routing options when editing a local channel (%s)', async theme => {
+  document.documentElement.dataset.appTheme = theme
+  baseMocks()
+  vi.mocked(api.enums).mockResolvedValue({ data: {
+    ai_task_type: [{ value: 4, label: '视频生成' }],
+    image_model_type: [],
+    video_model_type: [{ value: 'seedance_2_5', name: 'seedance_2_5', label: 'Seedance 2.5' }],
+  } } as never)
+  vi.mocked(api.generationCapabilities).mockResolvedValue({ data: {
+    image: {}, video: { seedance_2_5: ['720p'] },
+  } } as never)
+  const processingOptions = { supplemental: true, request_model: 'sd-model-146',
+    video_limits: { resolutions: ['720p', '1080p'], aspect_ratios: ['16:9', '9:16'], duration_min: 4 } }
+  const current = { id: 406, scope: 'team', team_id: 9, task_type: 4, task_types: [4], name: '本地余额 B2',
+    base_url: 'https://api.example.org/v1', api_key: 'test-only', model: 'local-sd25-b2',
+    api_protocol: 'volcengine_ark', video_model_type: 'seedance_2_5', concurrency: 1, is_active: true,
+    pricing: { type: 'video', currency: 'CNY', billing_unit: 'per_video', prices: { '720p': 6.5 }, discount: 1 },
+    processing_options: processingOptions }
+  vi.spyOn(api, 'configs').mockResolvedValue({ data: { items: [current] } } as never)
+  const update = vi.spyOn(api, 'updateConfig').mockResolvedValue({ data: current } as never)
+  const wrapper = mountPage(teamAdminStore())
+  try {
+    await flushPromises()
+    await wrapper.get('.model-category-card.is-video').trigger('click')
+    await wrapper.get('[aria-label="编辑配置"]').trigger('click')
+    await wrapper.get('form.model-modal').trigger('submit')
+    await flushPromises()
+    expect(update).toHaveBeenCalledWith(406, expect.objectContaining({ processing_options: processingOptions }))
+  } finally {
+    wrapper.unmount()
+    delete document.documentElement.dataset.appTheme
+  }
+})
+
+it.each(['dark', 'light'])('edits only the published fixed-price tier for a synced channel (%s)', async theme => {
+  document.documentElement.dataset.appTheme = theme
+  baseMocks()
+  const pinia = teamAdminStore()
+  useAuthStore(pinia).$patch({ deploymentRole: 'studio' })
+  useAuthStore(pinia).user!.is_super_admin = true
+  const pricing = { type: 'video', currency: 'CNY', billing_unit: 'per_video', prices: { '720p': 5 }, discount: 1 }
+  const current = { id: 851, scope: 'studio_platform', task_type: 4, task_types: [4], name: '测试渠道',
+    model: 'nv-851', video_model_type: 'seedance_2_5', api_protocol: 'novelvids', pricing, concurrency: 1, is_active: true }
+  vi.spyOn(api, 'configs').mockResolvedValue({ data: { items: [current] } } as never)
+  vi.spyOn(api, 'studioPlatform').mockResolvedValue({ data: { connected: true } } as never)
+  vi.spyOn(api, 'generationCapabilities').mockResolvedValue({ data: { image: {}, video: { seedance_2_5: ['480p', '720p', '1080p'] } } } as never)
+  const update = vi.spyOn(api, 'updateConfig').mockResolvedValue({ data: current } as never)
+  const wrapper = mountPage(pinia)
+  try {
+    await flushPromises()
+    await wrapper.get('.model-category-card.is-video').trigger('click')
+    await wrapper.findAll('button').find(button => button.text() === '编辑本地价格')!.trigger('click')
+    const editor = wrapper.get('.pricing-editor')
+    expect(editor.text()).toContain('生成视频（元 / 条）')
+    expect(editor.findAll('label').map(label => [label.text(), label.get('input').element.value])).toEqual([['分辨率 720p', '5']])
+    await wrapper.get('form.model-modal').trigger('submit')
+    await flushPromises()
+    expect(update).toHaveBeenCalledWith(851, { pricing })
+  } finally {
+    wrapper.unmount()
+    delete document.documentElement.dataset.appTheme
+  }
+})
 
 it.each([
   ['watermark_removal', 'remove_watermark', 13],

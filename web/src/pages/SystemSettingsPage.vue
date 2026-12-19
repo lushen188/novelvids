@@ -75,6 +75,9 @@ const form = ref({
   registration_enabled: true,
   email_verify_enabled: false,
   password_reset_enabled: false,
+  turnstile_enabled: false,
+  turnstile_site_key: '',
+  turnstile_secret_key: '',
   email_suffix_whitelist: [] as string[],
 
   wechat_login_enabled: false,

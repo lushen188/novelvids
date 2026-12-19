@@ -12,10 +12,10 @@ from services.platform.call_errors import platform_error_text, response_error_bo
 from services.platform.http_contract import check_upstream_response, public_task_error
 from pydantic import BaseModel, Field, ValidationError
 
-from services.video.base import BaseVideoGenerator, VideoProviderError
+from services.video.base import BaseVideoGenerator, VideoProviderError, VideoRequestNotFound
 from services.video.capabilities import capabilities_for_config, validate_selection
 from services.video.content import prepare_video_content, render_reference_prompt
-from services.video.provider_http import public_provider_error, request_id
+from services.video.provider_http import network_error_detail, public_provider_error, request_id
 from services.video.public_media import PublicMediaResolver, public_media_url
 from utils.enums import TaskStatusEnum
 from utils.messages import localized_message
@@ -66,29 +66,42 @@ class UnifiedVideoGenerator(BaseVideoGenerator):
             headers["Idempotency-Key"] = str(platform_call.request_key)
         from services.remake.capacity_transport import PlatformCapacityTransport
         transport = {"transport": PlatformCapacityTransport()} if self.config.api_protocol == "novelvids" else {}
+        endpoint = _endpoint(self.config.base_url, task_id)
         async with httpx.AsyncClient(timeout=600, **transport) as client:
             try:
-                response = await client.request(method, _endpoint(self.config.base_url, task_id),
+                response = await client.request(method, endpoint,
                     headers=headers,
                     **({"params":{"refresh":"true"}} if refresh else {}),
                     **({"json": payload} if payload is not None else {}))
-                if platform_call:
-                    from services.billing.platform import capture_platform_response
-                    await capture_platform_response(platform_call, response)
             except httpx.HTTPError as exc:
                 not_sent = isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
                 logger.warning("video_api_network_error operation=%s error_type=%s", method, type(exc).__name__)
-                raise VideoProviderError(localized_message('视频接口网络请求失败'),
-                    submission_uncertain=submitting and not not_sent) from None
+                raise VideoProviderError(
+                    localized_message('视频接口网络请求失败') + '：'
+                    + network_error_detail(exc, secrets=(self.config.api_key,)),
+                    submission_uncertain=submitting and not not_sent,
+                ) from None
         logger.info("video_api_response operation=%s status=%s request_id=%s", method, response.status_code, request_id(response) or "-")
         try:
             data = response.json()
         except ValueError:
             data = None
-        if self.config.api_protocol == "novelvids" and not submitting and response.status_code == 404 and (task_id or "").startswith("req-"):
-            raise VideoProviderError(localized_message("暂未查到原视频请求，后台将继续核对，请勿重新生成。"), status_code=404)
-        check_upstream_response(response)
         platform = self.config.api_protocol == "novelvids"
+        error = data.get("error") if isinstance(data, dict) else None
+        code = error.get("code") if isinstance(error, dict) else None
+        # A rejected submission can carry a trace header even though no job was created.
+        if platform and submitting and response.status_code == 502 and code == "video_submit_failed":
+            if platform_call:
+                from services.billing.platform import reject_unaccepted_call
+                await reject_unaccepted_call(platform_call)
+            raise VideoProviderError(localized_message("视频提交失败，平台未创建任务，请稍后重试。"), status_code=502)
+        if platform_call:
+            from services.billing.platform import capture_platform_response
+            await capture_platform_response(platform_call, response)
+        if platform and not submitting and response.status_code == 404 and (task_id or "").startswith("req-"):
+            failure = VideoRequestNotFound if code == "video_not_found" else VideoProviderError
+            raise failure(localized_message("暂未查到原视频请求，后台将继续核对，请勿重新生成。"), status_code=404)
+        check_upstream_response(response)
         trace = (response.headers.get("x-cat-request-id") if platform else None) or request_id(response)
         if platform and not trace and isinstance(data, dict):
             trace = data.get("id")

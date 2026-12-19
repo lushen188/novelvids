@@ -31,7 +31,7 @@ from services.oss import normalize_media_url, oss, resolve_media_url
 from services.cover_derivatives import local_media_path
 from services.image_inputs import MIME_TYPES
 from services.video import get_generator, get_record_model_type
-from services.video.base import VideoProviderError
+from services.video.base import VideoProviderError, VideoRequestNotFound
 from services.video.asset_resolver import (
     normalize_selected_variant_ids,
     resolve_assets,
@@ -103,7 +103,7 @@ async def _upload_generated_file(key: str, path: Path, content_type: str) -> Non
             await oss.put_bytes(key, source.read(), content_type)
 
 
-async def _download_video(remote_url: str, video_id: int, *, keep_local=False) -> tuple[str, dict[str, str | float]]:
+async def _download_video(remote_url: str, video_id: int, *, keep_local=False, download_headers=None) -> tuple[str, dict[str, str | float]]:
     """将远程视频支持断点续传地下载到本地 MEDIA_PATH/videos/ 目录，返回可访问的 /media/ 路径。"""
     video_dir = os.path.join(settings.MEDIA_PATH, "videos")
     os.makedirs(video_dir, exist_ok=True)
@@ -125,6 +125,7 @@ async def _download_video(remote_url: str, video_id: int, *, keep_local=False) -
                     if attempt_range and existing_bytes > 0
                     else {}
                 )
+                req_headers.update(download_headers or {})
                 async with client.stream("GET", remote_url, headers=req_headers) as resp:
                     if resp.status_code == 416 and existing_bytes > 0 and attempt_range:
                         part_path.unlink(missing_ok=True)
@@ -755,6 +756,8 @@ class VideoController(CRUDBase[Video, dict, dict]):
             "model_name": config.name,
             "model": config.model,
             "video_model_type": config.video_model_type,
+            "api_protocol": config.api_protocol,
+            "group_name": config.group_name,
             "resolution": selection.resolution,
             "aspect_ratio": selection.aspect_ratio,
             "duration": selection.duration,
@@ -968,6 +971,13 @@ class VideoController(CRUDBase[Video, dict, dict]):
                 result = await generator.query(video.external_task_id, refresh=True)
             else:
                 result = await generator.query(video.external_task_id)
+        except VideoRequestNotFound as error:
+            if not await recovery.missing_request_expired(video):
+                raise HTTPException(404, detail=str(error)) from None
+            result = {
+                "status": TaskStatusEnum.failed,
+                "metadata": {"error": localized_message("多次查询仍未找到视频任务，已停止等待。请核对生成记录后重试。")},
+            }
         except VideoProviderError as error:
             cat_detail = str(error) if config.api_protocol == "novelvids" else None
             if error.status_code not in {401, 403}:
@@ -980,6 +990,7 @@ class VideoController(CRUDBase[Video, dict, dict]):
             logger.warning('Video query authorization blocked: video_id=%s http_status=%s', video_id, error.status_code)
             raise HTTPException(409, reason) from None
         metadata.pop('query_blocked', None)
+        metadata.pop('request_missing_since', None)
         video.metadata = metadata
         logger.info(
             "Video query result: video_id=%s, status=%s, has_url=%s",
@@ -1013,7 +1024,8 @@ class VideoController(CRUDBase[Video, dict, dict]):
         remote_url = result.get("url")
         if remote_url:
             try:
-                downloaded = await _download_video(remote_url, video.id, keep_local=True) if is_cat_media_model(config) else await _download_video(remote_url, video.id)
+                options = {"keep_local": True} if is_cat_media_model(config) else {}
+                downloaded = await _download_video(remote_url, video.id, **options)
                 if isinstance(downloaded, tuple):
                     media_url, posters = downloaded
                     video.metadata = {**(video.metadata or {}), **posters}

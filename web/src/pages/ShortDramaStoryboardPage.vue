@@ -275,7 +275,7 @@ const disconnectedStoryboardTasks = ref<Record<number, string>>({})
 const videoGenerationErrors = ref<Record<number, string>>({})
 const videoSyncErrors = ref<Record<number, { message: string; stopped: boolean }>>({})
 const videoPolls = new Map<number, { controller: AbortController; promise: Promise<VideoResult | null>; generated: Promise<VideoResult | null> }>()
-const submittingVideoSceneIds = new Set<number>()
+const submittingVideoSceneIds = ref<Set<number>>(new Set())
 const focusedVideoSyncs = new Set<number>()
 const sceneDrafts = ref<Record<number, SceneDraft>>({})
 const focusedPromptSceneId = ref(0)
@@ -636,7 +636,7 @@ function updateVideoSnapshot(current: VideoResult) {
     setSceneVideoError(current.scene_id)
     syncInjectedLastFrame(current)
   }
-  if (!submittingVideoSceneIds.has(current.scene_id) && !videos.value[current.scene_id].some(isVideoGenerationActive)) setSceneBusy(generatingVideoSceneIds, current.scene_id, false)
+  if (!submittingVideoSceneIds.value.has(current.scene_id) && !videos.value[current.scene_id].some(isVideoGenerationActive)) setSceneBusy(generatingVideoSceneIds, current.scene_id, false)
   return current
 }
 
@@ -1957,7 +1957,7 @@ async function loadChapter(chapterId: number) {
   batchGeneratingVideos.value = false
   const loadVersion = ++chapterLoadVersion
   stopVideoPolling()
-  submittingVideoSceneIds.clear()
+  submittingVideoSceneIds.value.clear()
   generatingVideoSceneIds.value = new Set()
   videoSyncErrors.value = {}
   focusedPromptSceneId.value = 0
@@ -2648,11 +2648,12 @@ async function generateVideo(
     notice.error(tr('请恢复通用稿或选择与专项稿匹配的视频模型'))
     return false
   }
-  if (generatingVideoSceneIds.value.has(scene.id)) return false
+  if (submittingVideoSceneIds.value.has(scene.id)) return false
   setSceneVideoError(scene.id)
   setSceneBusy(generatingVideoSceneIds, scene.id, true)
-  submittingVideoSceneIds.add(scene.id)
+  submittingVideoSceneIds.value.add(scene.id)
   const version = chapterLoadVersion
+  let submitted = false
   try {
     ensureSceneVoiceReferencePrompt(scene)
     if (!await saveScene(scene, false, selectedModel)) return false
@@ -2673,8 +2674,9 @@ async function generateVideo(
         ? referencedVideoMedia(referencePrompt(draft), draft.referenceMedia)
         : [],
     })).data
+    submitted = true
     if (!alive || version !== chapterLoadVersion) return false
-    submittingVideoSceneIds.delete(scene.id)
+    submittingVideoSceneIds.value.delete(scene.id)
     videos.value[scene.id] = [result, ...(videos.value[scene.id] || []).filter(item => item.id !== result.id)]
     scenes.value = scenes.value.map(item => item.id === scene.id
       ? { ...item, metadata: { ...(item.metadata || {}), current_video_id: result.id } } : item)
@@ -2712,8 +2714,8 @@ async function generateVideo(
     if (showNotice) notice.error(tr('视频生成失败，详情已显示在预览区'))
     return false
   } finally {
+    if (!submitted) submittingVideoSceneIds.value.delete(scene.id)
     if (alive && version === chapterLoadVersion) {
-      submittingVideoSceneIds.delete(scene.id)
       if (!(videos.value[scene.id] || []).some(isVideoGenerationActive)) setSceneBusy(generatingVideoSceneIds, scene.id, false)
     }
   }
@@ -2821,7 +2823,6 @@ function batchVideoBaseDisabledReason(scene: Scene) {
   const draft = draftFor(scene)
   const video = selectedVideoFor(scene)
   if (video?.status === TaskStatusEnum.COMPLETED) return tr('已完成')
-  if (generatingVideoSceneIds.value.has(scene.id)) return tr('正在生成')
   if (!draft.prompt.trim()) return tr('提示词不完整')
   if (draft.videoGenerationMode === 'keyframes' && (!draft.firstFrameUrl || !draft.lastFrameUrl)) return tr('请先补全首尾帧')
   return ''
@@ -3304,7 +3305,7 @@ onBeforeUnmount(() => {
                       <WandSparkles v-if="!promptOptimizations.has(scene.id)" :size="15" aria-hidden="true" />
                       {{ promptOptimizations.has(scene.id) ? tr('优化中') : draftFor(scene).promptModel ? tr('使用通用 Prompt') : reusableModelPrompt(scene) ? tr('使用优化稿') : tr('模型 Skills 优化') }}
                     </AppButton>
-                    <AppButton variant="primary" size="md" :aria-label="tr('生成视频')" :disabled="promptOptimizations.has(scene.id) || !canGenerateSceneVideo(scene)" :loading="generatingVideoSceneIds.has(scene.id)" @click="generateVideo(scene)"><Sparkles v-if="!generatingVideoSceneIds.has(scene.id)" :size="14" />{{ generatingVideoSceneIds.has(scene.id) ? tr('生成中') : tr('生成') }}<BillingPriceTag v-if="!generatingVideoSceneIds.has(scene.id)" :cost="sceneVideoEstimate(scene)" :pricing="selectedVideoModelConfig?.pricing" /></AppButton>
+                    <AppButton variant="primary" size="md" :aria-label="tr('生成视频')" :disabled="promptOptimizations.has(scene.id) || !canGenerateSceneVideo(scene)" :loading="submittingVideoSceneIds.has(scene.id)" @click="generateVideo(scene)"><Sparkles v-if="!submittingVideoSceneIds.has(scene.id)" :size="14" />{{ submittingVideoSceneIds.has(scene.id) ? tr('提交中') : tr('生成') }}<BillingPriceTag v-if="!submittingVideoSceneIds.has(scene.id)" :cost="sceneVideoEstimate(scene)" :pricing="selectedVideoModelConfig?.pricing" /></AppButton>
                   </div>
                 </footer>
               </section>
@@ -3333,6 +3334,8 @@ onBeforeUnmount(() => {
                     :recovery-expired="selectedVideoFor(scene)?.metadata?.recovery_expired === true"
                     :busy="generatingVideoSceneIds.has(scene.id)"
                     :reference="problemImageReference(scene)"
+                    :video="selectedVideoFor(scene)"
+                    :models="videoModels"
                     @retry="generateVideo(scene)"
                     @locate-reference="locateProblemImageReference(scene, $event)"
                   />
@@ -3342,7 +3345,7 @@ onBeforeUnmount(() => {
                     :poster="videoCoverUrl(selectedVideoFor(scene)!)"
                     :title="tr('分镜 {p0} 视频预览', { p0: scene.sequence })"
                   />
-                  <VideoGenerationProgress v-else-if="videoSyncErrors[scene.id]?.stopped || generatingVideoSceneIds.has(scene.id) || (selectedVideoFor(scene) && !terminalTaskStatuses.has(selectedVideoFor(scene)!.status))" :video="selectedVideoFor(scene)" :sync-delayed="videoSyncErrors[scene.id]?.stopped" :retrying="refreshingVideoHistorySceneIds.has(scene.id)" @retry="refreshVideoHistory(scene)" />
+                  <VideoGenerationProgress v-else-if="videoSyncErrors[scene.id]?.stopped || generatingVideoSceneIds.has(scene.id) || (selectedVideoFor(scene) && !terminalTaskStatuses.has(selectedVideoFor(scene)!.status))" :video="selectedVideoFor(scene)" :models="videoModels" :sync-delayed="videoSyncErrors[scene.id]?.stopped" :retrying="refreshingVideoHistorySceneIds.has(scene.id)" @retry="refreshVideoHistory(scene)" />
                   <div v-else class="preview-empty"><MonitorPlay :size="32" /><strong>{{ tr('等待生成视频') }}</strong><span>{{ tr('完善提示词后点击“生成视频”') }}</span></div>
                 </div>
                 <p v-if="videoSyncErrors[scene.id]" class="video-sync-note" role="status">{{ videoSyncErrors[scene.id].message }}</p>
@@ -3514,10 +3517,12 @@ onBeforeUnmount(() => {
 .prompt-panel:focus-within { border-color: color-mix(in srgb,var(--app-accent) 52%,var(--app-border)); box-shadow: 0 0 0 3px color-mix(in srgb,var(--app-accent) 8%,transparent),0 10px 28px rgb(25 30 46 / 4%); }
 .prompt-panel.has-keyframes { grid-template-rows: auto auto auto minmax(0,1fr) auto; }
 .prompt-panel.has-keyframes:has(.keyframe-unsupported-note) { grid-template-rows: auto auto auto auto minmax(0,1fr) auto; }
-.prompt-panel > header { display: flex; min-height: 62px; align-items: center; justify-content: space-between; padding: 0 16px; }
+.prompt-panel > header { display: flex; flex-wrap: wrap; min-height: 62px; align-items: center; justify-content: space-between; gap: 8px 12px; padding: 10px 16px; }
 .prompt-panel > header > div { display: flex; min-width: 0; align-items: center; gap: 10px; color: var(--app-text); }
+.prompt-panel > header > div:first-child { flex: 1 1 180px; min-width: 150px; }
+.prompt-panel > header > .prompt-header-actions { flex: 1 1 auto; flex-wrap: wrap; justify-content: flex-end; gap: 6px; max-width: 100%; }
 .prompt-panel > header span { display: grid; min-width: 0; gap: 3px; }
-.prompt-panel > header small { color: var(--app-text-muted); font-size: 9px; font-weight: 400; }
+.prompt-panel > header > div:first-child small { color: var(--app-text-muted); font-size: 9px; font-weight: 400; }
 .prompt-focus-trigger { color: var(--app-text-muted); background: var(--app-surface-muted); box-shadow: inset 0 0 0 1px var(--app-border); }
 .prompt-focus-trigger:hover:not(:disabled) { color: var(--app-accent); background: var(--app-accent-soft); box-shadow: inset 0 0 0 1px color-mix(in srgb,var(--app-accent) 24%,var(--app-border)); }
 .keyframe-inputs { display: grid; grid-template-columns: minmax(0,1fr) auto minmax(0,1fr); align-items: center; gap: 10px; padding: 0 16px 14px; }

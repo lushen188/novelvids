@@ -7,7 +7,7 @@ from utils.messages import localized_message
 from dataclasses import dataclass, replace
 
 from fastapi import HTTPException
-from pydantic import TypeAdapter
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 from schemas.config import VideoGenerationCapabilitiesOut
 
 from utils.enums import VideoGenerationModelTypeEnum
@@ -371,8 +371,6 @@ CAPABILITIES[VideoGenerationModelTypeEnum.minimax_h3_autodl] = replace(
 )
 
 
-
-
 PROTOCOL_CAPABILITIES = {
     ImageApiProtocol.unified_video: {
         model_type: replace(
@@ -389,6 +387,11 @@ PROTOCOL_CAPABILITIES = {
             VideoGenerationModelTypeEnum.seedance_2_mini,
             VideoGenerationModelTypeEnum.seedance_2_5,
         )
+    },
+    ImageApiProtocol.novelvids: {
+        kind: replace(caps, api_protocol=ImageApiProtocol.novelvids, supports_auto_duration=False,
+                      supports_temporary_file_upload=True, supports_audio_data_uri=True, output_formats=caps.output_formats)
+        for kind, caps in CAPABILITIES.items()
     },
 }
 
@@ -423,6 +426,27 @@ def platform_video_capabilities(raw: object) -> VideoModelCapabilities:
             or min(public.max_reference_images, public.max_reference_videos, public.max_reference_audios) < 0):
         raise ValueError("无效的平台视频能力")
     return _PLATFORM_CAPABILITIES.validate_python({**public.model_dump(), "api_protocol": ImageApiProtocol.novelvids})
+
+
+class VideoLimits(BaseModel):
+    resolutions: tuple[str, ...] = Field(min_length=1)
+    aspect_ratios: tuple[str, ...] = Field(min_length=1)
+    duration_min: int = Field(ge=1, le=30)
+    max_prompt_length: int = Field(default=20000, gt=0)
+    max_references: int = Field(default=50, gt=0)
+
+
+def video_limits(config) -> VideoLimits | None:
+    raw = (getattr(config, "processing_options", None) or {}).get("video_limits")
+    if raw is None:
+        return None
+    try:
+        limits = VideoLimits.model_validate(raw)
+    except ValidationError:
+        raise HTTPException(400, "视频规格配置无效") from None
+    if "720p" not in limits.resolutions or "9:16" not in limits.aspect_ratios:
+        raise HTTPException(400, "视频规格缺少默认尺寸")
+    return limits
 
 
 def capabilities_for_config(config) -> VideoModelCapabilities:
@@ -461,6 +485,7 @@ def validate_protocol(model_type: str | VideoGenerationModelTypeEnum, protocol: 
 
 def protocol_options() -> dict[str, list[dict]]:
     labels = {
+        ImageApiProtocol.novelvids: "开放平台接口",
         ImageApiProtocol.volcengine_ark: "火山方舟",
         ImageApiProtocol.unified_video: "通用视频接口",
         ImageApiProtocol.minimax: "MiniMax 官方",
