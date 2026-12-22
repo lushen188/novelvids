@@ -24,7 +24,7 @@ from models.story_memory import StoryCommit
 from models.video import Video
 from models.video_edit import ChapterCanvasSnapshot, ChapterEditDraft
 from models.work_sync import WorkSyncObject
-from services.creation_objects import ACTIVE_TASK_STATUSES, project_write
+from services.creation_objects import ACTIVE_TASK_STATUSES, asset_task_ids, chapter_task_ids, project_write
 from services.deleted_media import MEDIA_FIELDS, enqueue_media
 from services.extraction.context import normalize_source_chapters
 from services.oss import oss
@@ -206,8 +206,12 @@ async def delete_chapter(chapter_id, novel_id):
         export_ids = {row.id for row in exports}
         task_ids = {row.task_id for row in exports}
         task_ids.update(await StoryCommit.filter(chapter_id=chapter_id).values_list("task_id", flat=True))
-        tasks = [task for task in await AiTask.all()
-                 if task.id in task_ids or _chapter_task(task.request_params or {}, chapter, scene_ids, video_ids, export_ids)]
+        matching = await chapter_task_ids(task_ids, chapter, scene_ids, video_ids, export_ids)
+        if matching is None:  # Databases without SQLite JSON functions keep the in-memory filter.
+            tasks = [task for task in await AiTask.all()
+                     if task.id in task_ids or _chapter_task(task.request_params or {}, chapter, scene_ids, video_ids, export_ids)]
+        else:
+            tasks = await AiTask.filter(id__in=matching)
         await _stop_tasks(tasks)
 
         from services.story_memory.invalidation import chapter_removed
@@ -323,8 +327,12 @@ async def delete_asset(asset_id, novel_id, variant_id=None):
 
 
 async def _delete_asset(asset, variant, variants, team_id):
-    tasks = [task for task in await AiTask.all() if (task.request_params or {}).get("asset_id") == asset.id
-             and (variant is None or task.request_params.get("variant_id") == variant.id)]
+    matching = await asset_task_ids(asset.id, variant.id if variant else None)
+    if matching is None:  # Databases without SQLite JSON functions keep the in-memory filter.
+        tasks = [task for task in await AiTask.all() if (task.request_params or {}).get("asset_id") == asset.id
+                 and (variant is None or task.request_params.get("variant_id") == variant.id)]
+    else:
+        tasks = await AiTask.filter(id__in=matching)
     await _stop_tasks(tasks)
     media = [_values(AssetVariant, row) for row in variants]
     if variant is None:

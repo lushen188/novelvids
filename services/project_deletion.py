@@ -10,7 +10,7 @@ from models.asset import Asset
 from models.chapter import Chapter
 from models.novel import Novel
 from models.scene import Scene
-from services.creation_objects import project_write
+from services.creation_objects import project_task_ids, project_write
 from utils.enums import TaskStatusEnum
 
 ACTIVE = {TaskStatusEnum.pending.value, TaskStatusEnum.running.value, TaskStatusEnum.queued.value}
@@ -20,6 +20,9 @@ async def project_tasks(novel_id: int) -> list[AiTask]:
     chapters = set(await Chapter.filter(novel_id=novel_id).values_list('id', flat=True))
     scenes = set(await Scene.with_deleted().filter(chapter_id__in=chapters).values_list('id', flat=True))
     assets = set(await Asset.with_deleted().filter(novel_id=novel_id).values_list('id', flat=True))
+    matching = await project_task_ids(novel_id, chapters, scenes, assets)
+    if matching is not None:
+        return await AiTask.filter(id__in=matching)
     all_tasks = await AiTask.all()
     related = {task.id: task for task in all_tasks if (
         str((task.request_params or {}).get('novel_id')) == str(novel_id)

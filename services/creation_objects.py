@@ -8,6 +8,7 @@ import hashlib
 import json
 import re
 
+from tortoise import connections
 from tortoise.expressions import F
 from tortoise.query_utils import Prefetch
 from tortoise.transactions import in_transaction
@@ -25,6 +26,104 @@ from utils.enums import AiTaskTypeEnum, TaskStatusEnum
 
 OBJECT_MODELS = {"asset": Asset, "variant": AssetVariant, "scene": Scene, "chapter": Chapter}
 ACTIVE_TASK_STATUSES = [TaskStatusEnum.pending, TaskStatusEnum.queued, TaskStatusEnum.running]
+
+# Every task row carries a large request_params document, so deletion scopes are
+# resolved by SQLite instead of loading the whole table into memory.
+_VALID_TASK_PARAMS = "(request_params IS NULL OR json_valid(request_params))"
+
+
+def _matches(expression: str, values) -> tuple[str, list]:
+    """A chunked IN over any SQL expression; an empty value set matches nothing."""
+    values = list(values)
+    if not values:
+        return "0", []
+    chunks = [values[index:index + 900] for index in range(0, len(values), 900)]
+    return " OR ".join(f"({expression}) IN ({','.join('?' * len(chunk))})" for chunk in chunks), values
+
+
+def _json_value(path: str, *, text: bool = False) -> str:
+    """A request_params value compared the way Python equality treats it.
+
+    Plain values only match numbers; ``text`` compares the string form, so stored
+    numbers and strings of the same digits both match, as ``str()`` does in Python.
+    """
+    value = f"json_extract(request_params, '$.{path}')"
+    if text:
+        return f"CAST({value} AS TEXT)"
+    return f"CASE WHEN json_type(request_params, '$.{path}') IN ('integer', 'real', 'true') THEN {value} END"
+
+
+async def _task_ids(query: str, params: list) -> list[str] | None:
+    """Run a scope query inside SQLite; other databases return None for in-memory filtering."""
+    connection = connections.get("default")
+    if connection.capabilities.dialect != "sqlite":
+        return None
+    return [row["id"] for row in await connection.execute_query_dict(query, params)]
+
+
+async def chapter_task_ids(task_ids, chapter, scene_ids, video_ids, export_ids) -> list[str] | None:
+    """Database form of ``creative_deletion._chapter_task`` for one chapter."""
+    clauses, params = [], []
+    for expression, values in (
+        ('"id"', {str(value) for value in task_ids if value is not None}),
+        (_json_value("chapter_id"), {chapter.id}),
+        (_json_value("scene_id"), scene_ids),
+        (_json_value("video_id"), video_ids),
+        (_json_value("export_id"), export_ids),
+    ):
+        clause, values = _matches(expression, values)
+        clauses.append(clause)
+        params += values
+    clauses.append("(json_extract(request_params, '$.novel_id') = ? AND EXISTS (SELECT 1 FROM "
+                    "json_each(ai_tasks.request_params, '$.story_recheck_sources') step "
+                    "WHERE step.type = 'object' AND json_extract(step.value, '$.chapter_id') = ?))")
+    params += [chapter.novel_id, chapter.id]
+    query = f'SELECT "id" FROM "ai_tasks" WHERE {_VALID_TASK_PARAMS} AND ({" OR ".join(clauses)})'
+    return await _task_ids(query, params)
+
+
+async def asset_task_ids(asset_id: int, variant_id=None) -> list[str] | None:
+    """Ids of the tasks that generated one asset, or one of its variants."""
+    clauses, params = [], []
+    scopes = [("asset_id", asset_id)]
+    if variant_id is not None:
+        scopes.append(("variant_id", variant_id))
+    for path, value in scopes:
+        clause, values = _matches(_json_value(path), {value})
+        clauses.append(clause)
+        params += values
+    query = f'SELECT "id" FROM "ai_tasks" WHERE {_VALID_TASK_PARAMS} AND ({" AND ".join(clauses)})'
+    return await _task_ids(query, params)
+
+
+async def project_task_ids(novel_id: int, chapter_ids, scene_ids, asset_ids) -> list[str] | None:
+    """Ids of a project's tasks, extended with every descendant run of those tasks."""
+    clauses, params = [], []
+    for expression, values in (
+        (_json_value("novel_id", text=True), {str(novel_id)}),
+        (_json_value("chapter_id"), chapter_ids),
+        (_json_value("scene_id"), scene_ids),
+        (_json_value("asset_id"), asset_ids),
+    ):
+        clause, values = _matches(expression, values)
+        clauses.append(clause)
+        params += values
+    # Each row's parent links are parsed once; reading them from the task table inside the
+    # recursion would re-parse every large request_params document per related task.
+    links = (
+        'SELECT "id",'
+        " CASE WHEN json_valid(request_params) THEN json_extract(request_params, '$.parent_task_id') END AS \"parent\","
+        " CASE WHEN json_valid(request_params) THEN json_extract(request_params, '$.origin_run_id') END AS \"origin\""
+        f' FROM "ai_tasks" WHERE {_VALID_TASK_PARAMS}'
+    )
+    parents = " OR ".join(f'CAST(links."{column}" AS TEXT) = related.id' for column in ("parent", "origin"))
+    query = (
+        f'WITH RECURSIVE links AS MATERIALIZED ({links}), related("id") AS ('
+        f'SELECT "id" FROM "ai_tasks" WHERE {_VALID_TASK_PARAMS} AND ({" OR ".join(clauses)})'
+        f' UNION SELECT links."id" FROM links, related WHERE {parents}'
+        ') SELECT "id" FROM related'
+    )
+    return await _task_ids(query, params)
 
 
 class CreationNameConflict(ValueError):
