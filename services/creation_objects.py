@@ -28,8 +28,11 @@ OBJECT_MODELS = {"asset": Asset, "variant": AssetVariant, "scene": Scene, "chapt
 ACTIVE_TASK_STATUSES = [TaskStatusEnum.pending, TaskStatusEnum.queued, TaskStatusEnum.running]
 
 # Every task row carries a large request_params document, so deletion scopes are
-# resolved by SQLite instead of loading the whole table into memory.
-_VALID_TASK_PARAMS = "(request_params IS NULL OR json_valid(request_params))"
+# resolved by SQLite instead of loading the whole table into memory. The scope
+# expressions are indexed by ensure_task_scope_indexes(); SQLite only uses such an
+# index while the query spells the expression exactly as it was indexed.
+_SCOPE_PATHS = ("novel_id", "chapter_id", "scene_id", "video_id", "export_id", "asset_id", "variant_id")
+_LINK_PATHS = ("parent_task_id", "origin_run_id")
 
 
 def _matches(expression: str, values) -> tuple[str, list]:
@@ -46,11 +49,38 @@ def _json_value(path: str, *, text: bool = False) -> str:
 
     Plain values only match numbers; ``text`` compares the string form, so stored
     numbers and strings of the same digits both match, as ``str()`` does in Python.
+    An index expression has to reject malformed documents itself, so no scope
+    clause relies on another clause being evaluated first.
     """
     value = f"json_extract(request_params, '$.{path}')"
     if text:
-        return f"CAST({value} AS TEXT)"
-    return f"CASE WHEN json_type(request_params, '$.{path}') IN ('integer', 'real', 'true') THEN {value} END"
+        return f"CAST(CASE WHEN json_valid(request_params) THEN {value} END AS TEXT)"
+    return (f"CASE WHEN json_valid(request_params) AND json_type(request_params, '$.{path}') "
+            f"IN ('integer', 'real', 'true') THEN {value} END")
+
+
+def _link_value(path: str) -> str:
+    """A parent link in its string form, as the in-memory filter compares ``str()`` values."""
+    return _json_value(path, text=True)
+
+
+async def ensure_task_scope_indexes() -> None:
+    """Index the request_params values that deletion scopes filter on (SQLite only)."""
+    connection = connections.get("default")
+    if connection.capabilities.dialect != "sqlite":
+        return
+    columns = {row["name"] for row in await connection.execute_query_dict("PRAGMA table_info(ai_tasks)")}
+    if "request_params" not in columns:
+        return
+    existing = {row["name"] for row in await connection.execute_query_dict(
+        "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'ai_tasks'")}
+    # Built one at a time: creating an index on a large table holds the write lock.
+    indexes = [(path, _link_value(path)) for path in _LINK_PATHS]
+    indexes += [(path, _json_value(path, text=path == "novel_id")) for path in _SCOPE_PATHS]
+    for path, expression in indexes:
+        name = f"idx_ai_tasks_scope_{path}" + ("_text" if path == "novel_id" else "")
+        if name not in existing:
+            await connection.execute_script(f'CREATE INDEX IF NOT EXISTS "{name}" ON "ai_tasks" ({expression})')
 
 
 async def _task_ids(query: str, params: list) -> list[str] | None:
@@ -61,24 +91,42 @@ async def _task_ids(query: str, params: list) -> list[str] | None:
     return [row["id"] for row in await connection.execute_query_dict(query, params)]
 
 
+def _parts(expression: str, values) -> list[tuple[str, list]]:
+    """An indexed IN clause per chunk of values; an empty value set yields no clause."""
+    values = list(values)
+    chunks = [values[index:index + 900] for index in range(0, len(values), 900)]
+    return [(f"({expression}) IN ({','.join('?' * len(chunk))})", chunk) for chunk in chunks]
+
+
+def _matches(expression: str, values) -> tuple[str, list]:
+    """A chunked IN over any SQL expression; an empty value set matches nothing."""
+    parts = _parts(expression, values)
+    return " OR ".join(clause for clause, _ in parts) or "0", [value for _, chunk in parts for value in chunk]
+
+
+def _union(parts: list[tuple[str, list]]) -> tuple[str, list]:
+    """A query selecting the rows of any clause; each branch can use its own index."""
+    return " UNION ".join(f'SELECT "id" FROM "ai_tasks" WHERE {clause}' for clause, _ in parts), \
+        [value for _, chunk in parts for value in chunk]
+
+
 async def chapter_task_ids(task_ids, chapter, scene_ids, video_ids, export_ids) -> list[str] | None:
     """Database form of ``creative_deletion._chapter_task`` for one chapter."""
-    clauses, params = [], []
-    for expression, values in (
+    # One branch per indexed scope: a single OR over them would scan the whole table.
+    parts = [part for expression, values in (
         ('"id"', {str(value) for value in task_ids if value is not None}),
         (_json_value("chapter_id"), {chapter.id}),
         (_json_value("scene_id"), scene_ids),
         (_json_value("video_id"), video_ids),
         (_json_value("export_id"), export_ids),
-    ):
-        clause, values = _matches(expression, values)
-        clauses.append(clause)
-        params += values
-    clauses.append("(json_extract(request_params, '$.novel_id') = ? AND EXISTS (SELECT 1 FROM "
-                    "json_each(ai_tasks.request_params, '$.story_recheck_sources') step "
-                    "WHERE step.type = 'object' AND json_extract(step.value, '$.chapter_id') = ?))")
-    params += [chapter.novel_id, chapter.id]
-    query = f'SELECT "id" FROM "ai_tasks" WHERE {_VALID_TASK_PARAMS} AND ({" OR ".join(clauses)})'
+    ) for part in _parts(expression, values)]
+    # Story rechecks belong to the chapter's project; the text match uses the index and
+    # the numeric match keeps the strict equality of the in-memory filter.
+    sources = "json_each(CASE WHEN json_valid(request_params) THEN request_params END, '$.story_recheck_sources')"
+    parts.append((f"{_json_value('novel_id', text=True)} = ? AND {_json_value('novel_id')} = ? AND EXISTS "
+                  f"(SELECT 1 FROM {sources} step WHERE step.type = 'object' "
+                  f"AND json_extract(step.value, '$.chapter_id') = ?)", [str(chapter.novel_id), chapter.novel_id, chapter.id]))
+    query, params = _union(parts)
     return await _task_ids(query, params)
 
 
@@ -92,37 +140,24 @@ async def asset_task_ids(asset_id: int, variant_id=None) -> list[str] | None:
         clause, values = _matches(_json_value(path), {value})
         clauses.append(clause)
         params += values
-    query = f'SELECT "id" FROM "ai_tasks" WHERE {_VALID_TASK_PARAMS} AND ({" AND ".join(clauses)})'
-    return await _task_ids(query, params)
+    return await _task_ids(f'SELECT "id" FROM "ai_tasks" WHERE {" AND ".join(clauses)}', params)
 
 
 async def project_task_ids(novel_id: int, chapter_ids, scene_ids, asset_ids) -> list[str] | None:
     """Ids of a project's tasks, extended with every descendant run of those tasks."""
-    clauses, params = [], []
-    for expression, values in (
+    parts = [part for expression, values in (
         (_json_value("novel_id", text=True), {str(novel_id)}),
         (_json_value("chapter_id"), chapter_ids),
         (_json_value("scene_id"), scene_ids),
         (_json_value("asset_id"), asset_ids),
-    ):
-        clause, values = _matches(expression, values)
-        clauses.append(clause)
-        params += values
-    # Each row's parent links are parsed once; reading them from the task table inside the
-    # recursion would re-parse every large request_params document per related task.
-    links = (
-        'SELECT "id",'
-        " CASE WHEN json_valid(request_params) THEN json_extract(request_params, '$.parent_task_id') END AS \"parent\","
-        " CASE WHEN json_valid(request_params) THEN json_extract(request_params, '$.origin_run_id') END AS \"origin\""
-        f' FROM "ai_tasks" WHERE {_VALID_TASK_PARAMS}'
-    )
-    parents = " OR ".join(f'CAST(links."{column}" AS TEXT) = related.id' for column in ("parent", "origin"))
-    query = (
-        f'WITH RECURSIVE links AS MATERIALIZED ({links}), related("id") AS ('
-        f'SELECT "id" FROM "ai_tasks" WHERE {_VALID_TASK_PARAMS} AND ({" OR ".join(clauses)})'
-        f' UNION SELECT links."id" FROM links, related WHERE {parents}'
-        ') SELECT "id" FROM related'
-    )
+    ) for part in _parts(expression, values)]
+    anchors, params = _union(parts)
+    # Children are looked up through the parent-link indexes, so a request_params
+    # document is only parsed for the rows a branch has already selected.
+    children = " UNION ".join(
+        f'SELECT "tasks"."id" FROM related, "ai_tasks" "tasks" WHERE {_link_value(path)} = related."id"'
+        for path in _LINK_PATHS)
+    query = f'WITH RECURSIVE related("id") AS ({anchors} UNION {children}) SELECT "id" FROM related'
     return await _task_ids(query, params)
 
 

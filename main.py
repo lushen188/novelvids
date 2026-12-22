@@ -125,6 +125,8 @@ async def _initialize_database_schema() -> None:
     await ensure_user_email_schema()
     await ensure_custom_visual_style_schema()
     await ensure_drama_dubbing_schema()
+    from services.creation_objects import ensure_task_scope_indexes
+    await ensure_task_scope_indexes()
 
 
 @asynccontextmanager

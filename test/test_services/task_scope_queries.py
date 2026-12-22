@@ -4,8 +4,11 @@ from uuid import uuid4
 
 import pytest
 
+from tortoise import connections
+
 from models.ai_task import AiTask
-from services.creation_objects import asset_task_ids, chapter_task_ids, project_task_ids
+from services.creation_objects import (
+    asset_task_ids, chapter_task_ids, ensure_task_scope_indexes, project_task_ids)
 
 pytestmark = pytest.mark.asyncio
 
@@ -16,6 +19,40 @@ async def seed(params):
 
 def ids(*tasks):
     return {str(task.id) for task in tasks}
+
+
+async def test_scope_indexes_are_created_once_and_every_scope_branch_uses_one(monkeypatch):
+    await ensure_task_scope_indexes()
+    connection = connections.get("default")
+    created = await connection.execute_query_dict(
+        "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'ai_tasks' AND name LIKE 'idx_ai_tasks_scope_%'")
+    assert len(created) == 9
+    await ensure_task_scope_indexes()
+    assert len(await connection.execute_query_dict(
+        "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'ai_tasks' AND name LIKE 'idx_ai_tasks_scope_%'")) == 9
+
+    broken = await seed({'chapter_id': 912})
+    await connection.execute_script(f"UPDATE ai_tasks SET request_params = '{{bad' WHERE id = '{broken.id}'")
+    # A text novel id equals its number for project scopes only; the chapter filter needs the number.
+    text_novel = await seed({'novel_id': '903', 'story_recheck_sources': [{'chapter_id': 912}]})
+    queries, run = [], connection.execute_query_dict
+
+    async def record(query, params=()):
+        queries.append((query, params))
+        return await run(query, params)
+
+    monkeypatch.setattr(connection, "execute_query_dict", record)
+    chapter = SimpleNamespace(id=912, novel_id=903)
+    assert await chapter_task_ids({'abc'}, chapter, {7}, {9}, {4}) == []
+    assert await project_task_ids(903, {905}, {906}, {907}) == [str(text_novel.id)]
+    assert await asset_task_ids(907, 902) == []
+    for query, params in queries:
+        detail = " | ".join(row["detail"] for row in await run("EXPLAIN QUERY PLAN " + query, params))
+        assert "SCAN ai_tasks" not in detail and "SCAN tasks" not in detail, detail
+    used = {detail.split("USING INDEX ")[1].split(" ")[0] for detail in (
+        row["detail"] for row in await run("EXPLAIN QUERY PLAN " + queries[0][0], queries[0][1]))
+        if "USING INDEX idx_ai_tasks_scope_" in detail}
+    assert {"idx_ai_tasks_scope_chapter_id", "idx_ai_tasks_scope_novel_id_text"} <= used
 
 
 async def test_chapter_scope_matches_the_former_in_memory_filter():
