@@ -31,6 +31,22 @@ const BUILTIN_STYLE_SEEDS: BuiltinStyleSeed[] = [
   { key: 'otome-2d', label: '2D乙女', category: '2d' },
   { key: 'chinese-animation-2d', label: '2D国漫', category: '2d' },
   { key: 'gongbi', label: '工笔画', category: '2d' },
+  { key: 'flat-design', label: '2D扁平插画', category: '2d' },
+  { key: '3d-guoman-campus-child', label: '3D半写实国漫·幼态校园', category: '3d' },
+  { key: '3d-guoman-campus-child-soft', label: '3D半写实国漫·幼态软渲染', category: '3d' },
+  { key: '3d-guoman-urban', label: '3D半写实国漫·都市', category: '3d' },
+  { key: '3d-retro-1980s-drama', label: '3D复古年代剧', category: '3d' },
+  { key: '90s-anime-retro', label: '90年代复古日漫', category: '2d' },
+  { key: 'elegant-european-liveaction', label: '欧美优雅真人影像', category: 'realistic' },
+  { key: 'american-highschool-liveaction', label: '美式青春校园真人影像', category: 'realistic' },
+  { key: 'american-family-drama-liveaction', label: '美式家庭剧情真人影像', category: 'realistic' },
+  { key: 'donghua-3d-urban-cg', label: '国漫3D CG都市', category: '3d' },
+  { key: 'guofeng-neochic-2d', label: '国风二次元新国潮', category: '2d' },
+  { key: 'guofeng-cyber-3d', label: '国风赛博3D', category: '3d' },
+  { key: 'claymation', label: '定格黏土动画', category: '3d' },
+  { key: 'minguo-foodwar-liveaction', label: '民国市井爽剧真人', category: 'realistic' },
+  { key: 'liveaction-ancient-china', label: '真人古风写实', category: 'realistic' },
+  { key: 'liveaction-modern-village', label: '新中式乡村真人影像', category: 'realistic' },
 ]
 
 export function builtinStyleMedia(key: string): { thumbnailUrl: string; featureImageUrls: string[] } {
