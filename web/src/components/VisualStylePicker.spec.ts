@@ -38,11 +38,11 @@ describe('VisualStylePicker categorized style library with 3-image hover preview
     const popover = document.body.querySelector('[data-test="style-library-popover"]')!
     expect(popover).toBeTruthy()
 
-    // Check category counts: 23 total = 11 realistic + 6 3d + 6 2d + 0 custom
-    expect(document.body.querySelector('[data-test="style-tab-all"]')?.textContent).toContain('23')
-    expect(document.body.querySelector('[data-test="style-tab-realistic"]')?.textContent).toContain('11')
-    expect(document.body.querySelector('[data-test="style-tab-3d"]')?.textContent).toContain('6')
-    expect(document.body.querySelector('[data-test="style-tab-2d"]')?.textContent).toContain('6')
+    // 二开：上游 23 个之外保留 16 个扩展风格，共 39 = 17 真人 + 13 3D + 9 2D + 0 自定义
+    expect(document.body.querySelector('[data-test="style-tab-all"]')?.textContent).toContain('39')
+    expect(document.body.querySelector('[data-test="style-tab-realistic"]')?.textContent).toContain('17')
+    expect(document.body.querySelector('[data-test="style-tab-3d"]')?.textContent).toContain('13')
+    expect(document.body.querySelector('[data-test="style-tab-2d"]')?.textContent).toContain('9')
     expect(document.body.querySelector('[data-test="style-tab-custom"]')?.textContent).toContain('0')
 
     // Hover over 写实都市 -> floating 3-image preview renders char + wide scene + prop
@@ -60,10 +60,10 @@ describe('VisualStylePicker categorized style library with 3-image hover preview
     ])
     expect(preview.querySelectorAll('figure.is-wide')).toHaveLength(1)
 
-    // Filter to 3D tab -> only 6 3D cards render
+    // Filter to 3D tab -> only 13 3D cards render
     document.body.querySelector<HTMLButtonElement>('[data-test="style-tab-3d"]')!.click()
     await flushPromises()
-    expect(document.body.querySelectorAll('[role="listbox"] [role="option"]')).toHaveLength(6)
+    expect(document.body.querySelectorAll('[role="listbox"] [role="option"]')).toHaveLength(13)
     expect(document.body.querySelector('[data-test="style-card-xianxia-3d"]')).toBeTruthy()
     expect(document.body.querySelector('[data-test="style-card-anime-japanese"]')).toBeNull()
 

@@ -140,6 +140,9 @@ async def asset_task_ids(asset_id: int, variant_id=None) -> list[str] | None:
         clause, values = _matches(_json_value(path), {value})
         clauses.append(clause)
         params += values
+    # Only reference-image history is cleaned and only active tasks are cancelled.
+    clauses.append(f'("task_type" = ? OR "status" IN ({",".join("?" * len(ACTIVE_TASK_STATUSES))}))')
+    params += [AiTaskTypeEnum.reference_image.value, *(status.value for status in ACTIVE_TASK_STATUSES)]
     return await _task_ids(f'SELECT "id" FROM "ai_tasks" WHERE {" AND ".join(clauses)}', params)
 
 

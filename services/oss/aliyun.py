@@ -19,6 +19,7 @@ V4 升级说明（本地二开，2026-11-24）：上游原版为 V1 头签名（
 
 import asyncio
 import base64
+from collections.abc import AsyncIterator
 import hashlib
 import hmac
 import json
@@ -31,7 +32,7 @@ from urllib.parse import quote
 
 import httpx
 
-from services.oss.base import OSSProvider
+from services.oss.base import OSSProvider, iter_file_chunks
 
 _MAX_DIRECT_UPLOAD = 5 * 1024 * 1024 * 1024  # 直传策略默认上限 5GB
 _REGION_FALLBACK = "cn-hangzhou"
@@ -309,9 +310,12 @@ class AliyunProvider(OSSProvider):
         """使用 OSS 内网 endpoint 流式下载对象。"""
         async with self.open_download(key) as response:
             response.raise_for_status()
-            with destination.open("wb") as target:
+            target = await asyncio.to_thread(destination.open, "wb")
+            try:
                 async for chunk in response.aiter_bytes(chunk_size=1024 * 1024):
                     await asyncio.to_thread(target.write, chunk)
+            finally:
+                await asyncio.to_thread(target.close)
 
     async def put_bytes(
         self,
@@ -332,6 +336,28 @@ class AliyunProvider(OSSProvider):
             )
             response.raise_for_status()
 
+    async def put_stream(
+        self,
+        key: str,
+        stream: AsyncIterator[bytes],
+        content_type: str,
+        *,
+        content_length: int | None = None,
+        cache_control: str | None = None,
+    ) -> None:
+        headers = self._v4_headers("PUT", key, content_type)
+        if content_length is not None:
+            headers["Content-Length"] = str(content_length)
+        if cache_control:
+            headers["Cache-Control"] = cache_control
+        async with httpx.AsyncClient(timeout=300) as client:
+            response = await client.put(
+                self._internal_url(key),
+                content=stream,
+                headers=headers,
+            )
+            response.raise_for_status()
+
     async def put_file(
         self,
         key: str,
@@ -339,21 +365,8 @@ class AliyunProvider(OSSProvider):
         content_type: str,
     ) -> None:
         """使用 OSS 内网 endpoint 流式上传文件。"""
-        headers = self._v4_headers("PUT", key, content_type)
-        headers["Content-Length"] = str(source.stat().st_size)
-
-        async def chunks():
-            with source.open("rb") as stream:
-                while chunk := await asyncio.to_thread(stream.read, 1024 * 1024):
-                    yield chunk
-
-        async with httpx.AsyncClient(timeout=300) as client:
-            response = await client.put(
-                self._internal_url(key),
-                content=chunks(),
-                headers=headers,
-            )
-            response.raise_for_status()
+        size = await asyncio.to_thread(lambda: source.stat().st_size)
+        await self.put_stream(key, iter_file_chunks(source), content_type, content_length=size)
 
     async def delete(self, key: str) -> None:
         """删除未绑定项目的暂存对象。"""

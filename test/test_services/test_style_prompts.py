@@ -55,7 +55,7 @@ EXPECTED_KEYS = {
     "gongbi",
 }
 
-# 二开：在上游 23 个内置风格之外保留的 16 个扩展风格（无基准示例图）
+# 二开：在上游 23 个内置风格之外补充的 16 个扩展风格（示例图与基准已补齐）
 EXTENDED_KEYS = {
     "3d-guoman-campus-child",
     "3d-guoman-campus-child-soft",
@@ -98,7 +98,7 @@ def test_each_extended_style_has_label_category_and_prompts(key):
     assert len(style.video_prompt) >= 20
 
 
-@pytest.mark.parametrize("key", sorted(EXPECTED_KEYS))
+@pytest.mark.parametrize("key", sorted(ALL_KEYS))
 def test_each_style_has_prompts_and_committed_benchmark_webp_images(key):
     style = get_style(key)
     assert style is not None
@@ -116,7 +116,7 @@ def test_each_style_has_prompts_and_committed_benchmark_webp_images(key):
 
 def test_benchmark_seed_matches_builtin_styles():
     spec = json.loads((ROOT / "seeds" / "style_library_benchmarks.json").read_text(encoding="utf-8"))
-    assert set(spec["styles"]) == EXPECTED_KEYS
+    assert set(spec["styles"]) == ALL_KEYS
     for key, slots in spec["styles"].items():
         assert set(slots) == {"char", "scene", "prop"}, key
         assert all(len(prompt.strip()) >= 15 for prompt in slots.values()), key

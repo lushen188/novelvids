@@ -79,16 +79,31 @@ async def test_chapter_scope_matches_the_former_in_memory_filter():
     assert not unmatched & set(await chapter_task_ids(set(), *scope))
 
 
+async def seed_reference(params, status=4):
+    return await AiTask.create(task_type=2, status=status, request_params=params)
+
+
 async def test_asset_scope_follows_the_variant_filter():
-    asset = await seed({'asset_id': 7})
-    variant = await seed({'asset_id': 7, 'variant_id': 2})
-    other_variant = await seed({'asset_id': 7, 'variant_id': 3})
+    asset = await seed_reference({'asset_id': 7})
+    variant = await seed_reference({'asset_id': 7, 'variant_id': 2})
+    other_variant = await seed_reference({'asset_id': 7, 'variant_id': 3})
     assert await seed({'asset_id': '7'})  # text never equals a number in Python
     assert await seed({'asset_id': 8})
 
     assert set(await asset_task_ids(7, None)) == ids(asset, variant, other_variant)
     assert await asset_task_ids(7, 2) == [str(variant.id)]
     assert await asset_task_ids(9, None) == []
+
+
+async def test_asset_scope_keeps_reference_history_and_active_tasks_only():
+    reference = await seed_reference({'asset_id': 7})
+    active_reference = await seed_reference({'asset_id': 7}, status=2)
+    active_other_type = await AiTask.create(task_type=7, status=2, request_params={'asset_id': 7})
+    await seed({'asset_id': 7})  # finished non-reference history is left alone
+    other_variant_active = await seed_reference({'asset_id': 7, 'variant_id': 3}, status=1)
+
+    assert set(await asset_task_ids(7, None)) == ids(reference, active_reference, active_other_type, other_variant_active)
+    assert await asset_task_ids(7, 2) == []
 
 
 async def test_project_scope_includes_every_descendant_run():
