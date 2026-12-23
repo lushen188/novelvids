@@ -42,7 +42,12 @@ def test_asset_renderer_uses_configured_template_field_order_and_ratio(language,
     result = render_remake_assets(raw, snapshot, language, '9:16')
     person = result['characters'][0]['description']
     assert person.startswith(f'Task:{language}:{kind}:9:16')
-    assert len(re.findall(r'^\*\*.+?\*\*：', person, re.M)) == count
+    if kind == 'person':
+        # Characters use plain field lines and leave out two non-visual fields.
+        body = person.split('\n\n', 2)[-1]
+        assert '**' not in body and len(re.findall(r'^[^*\n]+?：', body, re.M)) == count - 2
+    else:
+        assert len(re.findall(r'^\*\*.+?\*\*：', person, re.M)) == count
     assert result['objects'][0]['description'].endswith('END-GUARD')
     compact = compact_catalog(result, snapshot=snapshot, language=language)
     assert all('Task:' not in item['description'] and 'END-GUARD' not in item['description'] for item in compact)

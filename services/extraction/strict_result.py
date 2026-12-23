@@ -14,7 +14,7 @@ def extraction_result(payload, rendering):
         def design(data):
             fields = data.pop('visual_fields')
             return render_asset_fields(data.pop('design'), {} if fields is None else fields,
-                rendering['asset_specifications'][kind], rendering['aspect_ratio'])
+                rendering['asset_specifications'][kind], rendering['aspect_ratio'], kind)
         variant = value.pop('variant', None)
         if variant is not None:
             try:

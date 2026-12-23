@@ -162,10 +162,16 @@ def render_text_task(*, language: str, skill: dict, context: dict, output_schema
         'task_context': context}, ensure_ascii=False)
 
 
-def render_asset_fields(design: str, fields: dict, specification: dict, aspect_ratio: str) -> str:
+def render_asset_fields(design: str, fields: dict, specification: dict, aspect_ratio: str, kind: str) -> str:
+    from prompts.creation_standards import render_trait_fields
+
+    field_lines = render_trait_fields(specification['fields'], fields or {}, kind)
+    # Characters are described by their structured fields alone; the free-text design repeats them.
+    if kind == 'person' and field_lines:
+        design = ''
     return '\n\n'.join(part for part in (
         specification['task'].format(aspect_ratio=aspect_ratio), specification['heading'], design,
-        '\n'.join(f'**{name}**：{fields[name]}' for name in specification['fields']), specification.get('suffix', ''),
+        field_lines, specification.get('suffix', ''),
     ) if part)
 
 

@@ -179,8 +179,10 @@ async def test_asset_design_fields_are_rendered_once_and_variants_are_reused(pro
     assert first.status == 3, first.error_message
     asset = await Asset.get(novel=novel)
     variant = await AssetVariant.get(asset=asset)
-    assert '黑发少女' in asset.base_traits and '**时代基底**' in asset.base_traits
-    assert '蓝色雨衣' in variant.base_traits
+    # Characters are rendered from their structured fields only: no free-text design, no ** markers.
+    assert '黑发少女' not in asset.base_traits and '时代基底：具体设计' in asset.base_traits
+    assert '**' not in asset.base_traits and '耳饰' not in asset.base_traits and '头身比' not in asset.base_traits
+    assert '蓝色雨衣' not in variant.base_traits and '上身着装：具体设计' in variant.base_traits
     await Asset.filter(id=asset.id).update(metadata={**asset.metadata, 'voice_reference_id': 123}, base_traits='人工定稿')
     person['variant']['existing_variant_id'] = variant.id
     second = await chapter_controller.extract(chapter.id)
