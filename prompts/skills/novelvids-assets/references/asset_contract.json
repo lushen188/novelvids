@@ -22,7 +22,7 @@
       "suffix": ""
     },
     "group": {
-      "task": "任务：生成同一组角色的群像关系参考图，比例为{aspect_ratio}。同一画面完整展示群体成员的服装轮廓、人数规模、相对位置与高矮体型关系，体现群体共性和自然个体差异，避免成员互相遮挡脸部与主要识别特征。中性浅灰白色无缝摄影棚背景，无环境元素、无墙角和地平线，仅保留浅接触阴影。不套用单人的角色设定卡，不复制同一张脸。禁止生成任何文字、标签、Logo 或水印。",
+      "task": "任务：生成同一组角色的群像关系参考图，比例为{aspect_ratio}。同一画面完整展示群体成员的服装轮廓、人数规模、相对位置与高矮体型关系，体现群体共性和自然个体差异，避免成员互相遮挡脸部与主要识别特征。中性浅灰白色无缝摄影棚背景，无环境元素、无墙角和地平线，仅保留浅接触阴影。不套用单人三视图，不复制同一张脸。禁止生成任何文字、标签、Logo 或水印。",
       "heading": "群像描述：",
       "fields": [
         "人物特征",
@@ -88,7 +88,7 @@
       "suffix": ""
     },
     "group": {
-      "task": "Task: Create an ensemble character relationship reference image in a {aspect_ratio} aspect ratio. Show complete clothing silhouettes, group size, relative positions and differences in height and build in one frame. Retain shared traits and natural individual differences; do not obscure faces or key identifying features. Use a seamless neutral light gray-white studio background with no environment, corners or horizon, and only soft contact shadows. Do not use the individual character design card layout or duplicate one face across members. Do not generate text, labels, logos, or watermarks.",
+      "task": "Task: Create an ensemble character relationship reference image in a {aspect_ratio} aspect ratio. Show complete clothing silhouettes, group size, relative positions and differences in height and build in one frame. Retain shared traits and natural individual differences; do not obscure faces or key identifying features. Use a seamless neutral light gray-white studio background with no environment, corners or horizon, and only soft contact shadows. Do not use individual three-view turnarounds or duplicate one face across members. Do not generate text, labels, logos, or watermarks.",
       "heading": "Group description:",
       "fields": [
         "Group identity",
