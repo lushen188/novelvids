@@ -1,7 +1,7 @@
 {
   "zh": {
     "person": {
-      "task": "任务：生成角色设定卡。16:9横版单页，纯浅灰白色无缝背景，整体采用专业电影角色概念设计三视图排版。背景保持纯净统一，不添加场景、道具、文字、标注、尺寸线、水印或装饰边框。左侧约占画面40%，展示人物高清正面头肩脸部特写，重点呈现人物完整五官、面部妆容、眼睛细节、发型、质感；头部完整呈现，不裁切发髻顶部；头顶留白设定卡高度的1%。右侧约占画面60%，依次排列同一人物的正面全身、严格90度侧面全身、背面全身三视图；三视图人脸须全部虚化至五官完全不可辨认，虚化仅贴合面部轮廓（发际线至下巴、两颊边缘），头发、耳、下颌线、脖颈、身体、服装、背景保持清晰不变形。三个全身视图必须严格保持同一人物身份，脸部结构、眼睛大小、五官比例、发色、发型、服装、鞋子、身材比例完全一致，必须完整展示从头顶到鞋底的全部细节，不能裁切头顶、脚部或鞋底，人物高度一致，脚底基线水平对齐，人物之间保持合理间距，不重叠、不遮挡。左侧脸部特写与右侧三个全身视图必须是同一个人物，不允许出现不同脸型、不同发型或不同服装细节。冲突时优先保证右侧三视图人脸虚化。",
+      "task": "任务：生成角色设定卡。16:9横版单页，纯浅灰白色无缝背景，整体采用专业电影角色概念设计排版，背景保持纯净统一，不添加场景、道具、文字、标注、尺寸线、水印或装饰边框。左侧约占画面55%，展示人物高清正面头肩脸部特写，重点呈现人物完整五官、面部妆容、眼睛细节、发型、质感，头部完整呈现，不裁切发髻顶部。右侧约占画面45%，依次排列同一人物的正面全身、背面全身二视图，正面全身图人脸虚化至五官完全不可辨认，虚化仅贴合面部轮廓（发际线至下巴、两颊边缘），头发、耳、下颌线、脖颈、身体、服装、背景保持清晰不变形。二个全身视图必须严格保持同一人物身份，脸部结构、眼睛大小、五官比例、发色、发型、服装、鞋子、身材比例完全一致，必须完整展示全身全部细节，人物高度一致，脚底基线水平对齐，人物之间保持合理间距，不重叠、不遮挡。左侧脸部特写与右侧二个全身视图必须是同一个人物，不允许出现不同脸型、不同发型或不同服装细节。设定卡上下留白设定卡高度的1%。优先保证右侧正面全身图人脸虚化。",
       "heading": "角色描述：",
       "fields": [
         "时代基底",
@@ -22,7 +22,7 @@
       "suffix": ""
     },
     "group": {
-      "task": "任务：生成同一组角色的群像关系参考图，比例为{aspect_ratio}。同一画面完整展示群体成员的服装轮廓、人数规模、相对位置与高矮体型关系，体现群体共性和自然个体差异，避免成员互相遮挡脸部与主要识别特征。中性浅灰白色无缝摄影棚背景，无环境元素、无墙角和地平线，仅保留浅接触阴影。不套用单人三视图，不复制同一张脸。禁止生成任何文字、标签、Logo 或水印。",
+      "task": "任务：生成同一组角色的群像关系参考图，比例为{aspect_ratio}。同一画面完整展示群体成员的服装轮廓、人数规模、相对位置与高矮体型关系，体现群体共性和自然个体差异，避免成员互相遮挡脸部与主要识别特征。中性浅灰白色无缝摄影棚背景，无环境元素、无墙角和地平线，仅保留浅接触阴影。不套用单人的角色设定卡，不复制同一张脸。禁止生成任何文字、标签、Logo 或水印。",
       "heading": "群像描述：",
       "fields": [
         "人物特征",
@@ -67,7 +67,7 @@
   },
   "en": {
     "person": {
-      "task": "Task: Create a character design card. 16:9 landscape single page with a plain light grey-white seamless background, laid out as a professional film character concept design sheet with one close-up and a three-view turnaround. Keep the background pure and uniform, with no sets, props, text, annotations, dimension lines, watermarks or decorative borders. The left area, about 40% of the frame, shows a high-definition front-facing head-and-shoulders close-up of the character, focusing on the complete facial features, facial makeup, eye detail, hairstyle and texture; show the whole head without cropping the top of the hair or bun; headroom is 1% of the card height. The right area, about 60% of the frame, shows three full-body views of the same character in order: front, strict 90-degree side and back; every face in the three views MUST be blurred beyond recognition (no legible facial features); the blur hugs the facial contour only (hairline down to the chin, across both cheeks), while hair, ears, jawline, neck, body, outfit and background stay crisp and undistorted. The three full-body views must show exactly the same character identity, with identical facial structure, eye size, feature proportions, hair colour, hairstyle, outfit, shoes and body proportions; show every detail from the top of the head to the soles of the shoes, with no cropping of the head, feet or soles; all three figures are the same height with their foot baselines aligned horizontally, evenly spaced, never overlapping or occluding each other. The left face close-up and the three right full-body views must be the same character, with no difference in face shape, hairstyle or outfit details. Whenever rules conflict, face blurring in the right-hand three views takes priority.",
+      "task": "Task: Create a character design card. 16:9 landscape single page with a plain light grey-white seamless background, laid out as a professional film character concept design sheet. Keep the background pure and uniform, with no sets, props, text, annotations, dimension lines, watermarks or decorative borders. The left area, about 55% of the frame, shows a high-definition front-facing head-and-shoulders close-up of the character, focusing on the complete facial features, facial makeup, eye detail, hairstyle and texture; show the whole head without cropping the top of the hair or bun. The right area, about 45% of the frame, shows two full-body views of the same character in order: front and back; the face in the front full-body view MUST be blurred beyond recognition (no legible facial features); the blur hugs the facial contour only (hairline down to the chin, across both cheeks), while hair, ears, jawline, neck, body, outfit and background stay crisp and undistorted. The two full-body views must show exactly the same character identity, with identical facial structure, eye size, feature proportions, hair colour, hairstyle, outfit, shoes and body proportions; show every detail of the full body, with both figures the same height, their foot baselines aligned horizontally, evenly spaced and never overlapping or occluding each other. The left face close-up and the two right full-body views must be the same character, with no difference in face shape, hairstyle or outfit details. Top and bottom margins are 1% of the card height. Whenever rules conflict, face blurring in the right-hand front full-body view takes priority.",
       "heading": "Character description:",
       "fields": [
         "Era",
@@ -88,7 +88,7 @@
       "suffix": ""
     },
     "group": {
-      "task": "Task: Create an ensemble character relationship reference image in a {aspect_ratio} aspect ratio. Show complete clothing silhouettes, group size, relative positions and differences in height and build in one frame. Retain shared traits and natural individual differences; do not obscure faces or key identifying features. Use a seamless neutral light gray-white studio background with no environment, corners or horizon, and only soft contact shadows. Do not use individual three-view turnarounds or duplicate one face across members. Do not generate text, labels, logos, or watermarks.",
+      "task": "Task: Create an ensemble character relationship reference image in a {aspect_ratio} aspect ratio. Show complete clothing silhouettes, group size, relative positions and differences in height and build in one frame. Retain shared traits and natural individual differences; do not obscure faces or key identifying features. Use a seamless neutral light gray-white studio background with no environment, corners or horizon, and only soft contact shadows. Do not use the individual character design card layout or duplicate one face across members. Do not generate text, labels, logos, or watermarks.",
       "heading": "Group description:",
       "fields": [
         "Group identity",
