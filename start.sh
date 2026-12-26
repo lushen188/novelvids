@@ -8,7 +8,7 @@ BACKEND_PORT="${NOVELVIDS_BACKEND_PORT:-9000}"
 FRONTEND_PORT="${NOVELVIDS_FRONTEND_PORT:-3000}"
 
 echo "========================================================"
-echo "  猫影短剧 · NovelVids 本地一键启动 (macOS / Linux)"
+echo "  捷元乐AIGC · NovelVids 本地一键启动 (macOS / Linux)"
 echo "========================================================"
 echo ""
 
@@ -56,7 +56,7 @@ else
   echo "[3/4] 检测到前端依赖已就绪，跳过安装。"
 fi
 
-echo "[4/4] 正在启动猫影工作台..."
+echo "[4/4] 正在启动捷元乐AIGC工作台..."
 echo ""
 echo "  前端访问地址：http://localhost:${FRONTEND_PORT}"
 echo "  后端接口地址：http://127.0.0.1:${BACKEND_PORT}"

@@ -43,7 +43,8 @@ async def get_upload_policy(
     model_config_id: int | None = Query(default=None, ge=1),
     ctx: AuthContext = _EDITOR,
 ):
-    if not (oss.enabled and oss.supports_direct_upload):
+    studio_direct = getattr(oss, "studio_direct_enabled", False) is True
+    if (settings.DEPLOYMENT_ROLE == "studio" and not studio_direct) or not oss.enabled:
         return ResponseSchema(data={"direct": False})
     team_id = ctx.team_id
     if novel_id is not None:

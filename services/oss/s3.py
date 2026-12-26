@@ -83,11 +83,6 @@ class S3Provider(OSSProvider):
         return ".r2.cloudflarestorage.com" in self.endpoint.lower()
 
     @property
-    def supports_direct_upload(self) -> bool:
-        """S3 / R2 兼容存储支持浏览器表单直传（sign_form_upload）。"""
-        return True
-
-    @property
     def enabled(self) -> bool:
         return bool(
             self.endpoint

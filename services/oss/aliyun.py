@@ -110,11 +110,6 @@ class AliyunProvider(OSSProvider):
             and self.access_key_secret
         )
 
-    @property
-    def supports_direct_upload(self) -> bool:
-        """阿里云 OSS 支持 POST 表单策略浏览器直传（本类为 V4 签名实现）。"""
-        return True
-
     # ---- 公网访问地址（Bucket 为公共读，不签名） ----
 
     def sign_get_url(self, key: str, expires_seconds: int = 14400) -> str:

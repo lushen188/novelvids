@@ -118,7 +118,7 @@ async def _download_video(remote_url: str, video_id: int, *, keep_local=False, d
     keep_partial = False
     wrote_valid_chunk = existing_bytes > 0
     try:
-        async with httpx.AsyncClient(timeout=stream_timeout) as client:
+        async with httpx.AsyncClient(timeout=stream_timeout, follow_redirects=True) as client:
             for attempt_range in (True, False):
                 req_headers = (
                     {"Range": f"bytes={existing_bytes}-"}
@@ -416,81 +416,6 @@ class VideoController(CRUDBase[Video, dict, dict]):
             await video.save(update_fields=["metadata", "updated_at"])
         return video
 
-    _DOWNLOAD_RETRY_LIMIT = 20
-
-    async def _redownload_completed_video(self, video: Video) -> Video:
-        """已完成但成片文件未入库的视频重试下载。
-
-        供应商已生成成功、计费与结算在首次完成时已经收口，这里只补下载文件，
-        不重复查询结算与扣费；由对账器周期触发，失败累计计数，超过上限后放弃。
-        """
-        metadata = video.metadata or {}
-        try:
-            retry_count = int(metadata.get("download_retry_count", 0) or 0)
-        except (TypeError, ValueError):
-            retry_count = 0
-        if retry_count >= self._DOWNLOAD_RETRY_LIMIT:
-            return video
-        config_id = metadata.get("model_config_id")
-        try:
-            if config_id is not None:
-                config = await ai_model_config_controller.get_configured_for_task(
-                    AiTaskTypeEnum.video.value,
-                    int(config_id),
-                    team_id=metadata.get("team_id"),
-                )
-            else:
-                config = await ai_model_config_controller.get_active(
-                    AiTaskTypeEnum.video.value, team_id=metadata.get("team_id")
-                )
-            generator = get_generator(config)
-            result = await generator.query(video.external_task_id)
-            remote_url = result.get("url")
-            if not isinstance(remote_url, str) or not remote_url:
-                raise ValueError(localized_message('供应商未返回成片地址'))
-            keep_local = config.api_protocol == "novelvids"
-            downloaded = await _download_video(remote_url, video.id, keep_local=keep_local)
-            if isinstance(downloaded, tuple):
-                media_url, posters = downloaded
-            else:  # 兼容测试替身和旧扩展实现
-                media_url, posters = downloaded, {}
-            new_metadata = {
-                **(video.metadata or {}),
-                **posters,
-                **(result.get("metadata") or {}),
-            }
-            new_metadata.pop("error", None)
-            new_metadata.pop("download_retry_count", None)
-            video.url = media_url
-            video.metadata = new_metadata
-            await video.save(update_fields=["url", "metadata", "updated_at"])
-            logger.info("Video redownload succeeded: video_id=%s -> %s", video.id, media_url)
-            # 首次完成时尾帧提取可能随下载一起失败：按需补提（幂等；已持查询锁，走无锁路径）
-            if (
-                (video.metadata or {}).get("return_last_frame") is True
-                and (video.metadata or {}).get("last_frame_source") not in {"provider", "ffmpeg"}
-            ):
-                try:
-                    await self._extract_last_frame_unlocked(video.id)
-                except Exception as error:
-                    logger.warning(
-                        "Last frame backfill after redownload failed: video_id=%s error=%s",
-                        video.id, type(error).__name__,
-                    )
-            return video
-        except Exception as error:
-            logger.warning(
-                "Video redownload failed: video_id=%s attempt=%s error_type=%s",
-                video.id, retry_count + 1, type(error).__name__,
-            )
-            video.metadata = {
-                **(video.metadata or {}),
-                "download_retry_count": retry_count + 1,
-                "error": f"成片下载失败，正在自动重试（{retry_count + 1}/{self._DOWNLOAD_RETRY_LIMIT}）：{error}",
-            }
-            await video.save(update_fields=["metadata", "updated_at"])
-            return video
-
     async def generate(self, req: VideoGenerateRequest, media_base_url: str = "", team_id=None, user_id=None):
         from services.creation_agent.video_jobs import submit_video
         return await submit_video(req, media_base_url=media_base_url, team_id=team_id, user_id=user_id)
@@ -669,21 +594,33 @@ class VideoController(CRUDBase[Video, dict, dict]):
                 continue
             if reference.type == "audio":
                 from services.video.voice_references import resolve_reference_audio_url
-                if capabilities.max_reference_audios <= 0:
+                if capabilities.max_reference_audios is not None and capabilities.max_reference_audios <= 0:
                     raise HTTPException(400, detail=localized_message('当前模型不支持参考音频'))
                 if not use_reference_audio:
                     raise HTTPException(400, detail=localized_message('使用参考音频时需开启生成音频'))
+                if (
+                    capabilities.reference_audio_max_size_mb is not None
+                    and reference.size_bytes is not None
+                    and reference.size_bytes > capabilities.reference_audio_max_size_mb * 1024 * 1024
+                ):
+                    raise HTTPException(
+                        400,
+                        detail=localized_message('单段参考音频不能超过 {p1}MB', p1=f'{capabilities.reference_audio_max_size_mb}'),
+                    )
                 duration_value = (verified or {}).get("duration") or reference.duration
                 if not duration_value:
                     raise HTTPException(400, detail=localized_message('无法校验参考音频时长，请重新上传该音频'))
                 audio_duration = float(duration_value)
-                if not capabilities.reference_audio_duration_min <= audio_duration <= capabilities.reference_audio_duration_max:
+                audio_max = capabilities.reference_audio_duration_max
+                if audio_duration < capabilities.reference_audio_duration_min or (
+                    audio_max is not None and audio_duration > audio_max
+                ):
                     raise HTTPException(
                         400,
                         detail=localized_message(
                             '当前模型要求单段参考音频时长为 {p1}-{p3} 秒',
                             p1=f'{capabilities.reference_audio_duration_min}',
-                            p3=f'{capabilities.reference_audio_duration_max}',
+                            p3=f'{audio_max if audio_max is not None else "∞"}',
                         ),
                     )
                 raw_audio_name = str(reference.mention_name or reference.name or f"参考音频 {reference_index}")
@@ -719,18 +656,29 @@ class VideoController(CRUDBase[Video, dict, dict]):
             else:
                 reference_videos.append(resolve_media_url(reference.url) or reference.url)
 
-        subjects = limit_subject_images(subjects, capabilities.max_reference_images, reference_images)
+        subjects = (
+            limit_subject_images(subjects, capabilities.max_reference_images, reference_images)
+            if capabilities.max_reference_images is not None
+            else subjects
+        )
         ordered_images = list(dict.fromkeys([image for subject in subjects for image in subject.get('images', [])] + reference_images))
-        if len(ordered_images) > capabilities.max_reference_images:
+        if capabilities.max_reference_images is not None and len(ordered_images) > capabilities.max_reference_images:
+            if capabilities.max_reference_images <= 0:
+                raise HTTPException(400, detail=localized_message('当前模型不支持参考图片'))
             raise HTTPException(
                 400,
                 detail=(
                     localized_message('当前模型最多接收 {p1} 张参考图片，已包含分镜所选资产图', p1=f'{capabilities.max_reference_images}')
                 ),
             )
-        if len(reference_videos) > capabilities.max_reference_videos:
+        if capabilities.max_reference_videos is not None and len(reference_videos) > capabilities.max_reference_videos:
+            if capabilities.max_reference_videos <= 0:
+                raise HTTPException(400, detail=localized_message('当前模型不支持参考视频'))
             raise HTTPException(400, detail=localized_message('当前模型最多接收 {p1} 个参考视频', p1=f'{capabilities.max_reference_videos}'))
-        if reference_video_duration > capabilities.reference_video_total_duration_max + 0.001:
+        if (
+            capabilities.reference_video_total_duration_max is not None
+            and reference_video_duration > capabilities.reference_video_total_duration_max + 0.001
+        ):
             raise HTTPException(
                 400,
                 detail=localized_message('当前模型参考视频总时长不能超过 {p1} 秒', p1=f'{capabilities.reference_video_total_duration_max}'),
@@ -751,10 +699,20 @@ class VideoController(CRUDBase[Video, dict, dict]):
         # Audio URLs are deduplicated by the shared content builder. Use the same
         # order here, including voice bindings and uploaded reference audios.
         audio_urls = list(dict.fromkeys([*(item.url for item in voice_references), *reference_audios]))
-        if len(audio_urls) > capabilities.max_reference_audios:
+        if capabilities.max_reference_audios is not None and len(audio_urls) > capabilities.max_reference_audios:
             raise HTTPException(
                 400,
                 detail=localized_message('当前模型最多接收 {p1} 段参考音频', p1=f'{capabilities.max_reference_audios}'),
+            )
+        total_reference_count = len(ordered_images) + len(reference_videos) + len(audio_urls)
+        if capabilities.max_total_references is not None and total_reference_count > capabilities.max_total_references:
+            raise HTTPException(
+                400,
+                detail=localized_message(
+                    '当前模型最多接收 {p1} 个参考素材（当前图片、视频与音频共 {p3} 个）',
+                    p1=f'{capabilities.max_total_references}',
+                    p3=f'{total_reference_count}',
+                ),
             )
         audio_durations_by_url: dict[str, float] = {}
         for item in voice_references:
@@ -763,7 +721,10 @@ class VideoController(CRUDBase[Video, dict, dict]):
         for url, audio_duration in reference_audio_durations.items():
             audio_durations_by_url.setdefault(url, audio_duration)
         total_audio_duration = sum(audio_durations_by_url.get(url, 0.0) for url in audio_urls)
-        if total_audio_duration > capabilities.reference_audio_total_duration_max + 0.001:
+        if (
+            capabilities.reference_audio_total_duration_max is not None
+            and total_audio_duration > capabilities.reference_audio_total_duration_max + 0.001
+        ):
             raise HTTPException(
                 400,
                 detail=localized_message(
@@ -938,6 +899,35 @@ class VideoController(CRUDBase[Video, dict, dict]):
                     video.metadata.update(sync_state="checking", error=localized_message("提交结果待确认，后台将核对原任务，请勿重新生成。"))
             await video.save(update_fields=['external_task_id', 'status', 'metadata', 'updated_at'])
             await self._set_scene_current_video(scene, video.id)
+            if video.status == TaskStatusEnum.failed.value:
+                err_str = str(video.metadata.get("error") or error)[:1000]
+                if agent_run_id := video_metadata.get("agent_run_id"):
+                    from models.ai_task import AiTask
+                    await AiTask.filter(id=agent_run_id, error_message__isnull=True).update(error_message=err_str)
+                from services.billing.platform import is_platform_model
+                if not is_platform_model(config) and video_metadata.get("novel_id") is not None:
+                    from models.usage_record import ModelUsageRecord
+                    if not await ModelUsageRecord.filter(video_id=video.id, billing_type="video").exists():
+                        try:
+                            rec = await billing_recorder.record_video(
+                                novel_id=video_metadata.get("novel_id"),
+                                model_config_id=config.id,
+                                seconds=0.0,
+                                resolution=video_metadata.get("resolution"),
+                                input_video_seconds=video_metadata.get("input_video_seconds", 0),
+                                has_video_reference=video_metadata.get("has_video_reference", False),
+                                input_image_count=video_metadata.get("input_image_count", 0),
+                                status=TaskStatusEnum.failed.value,
+                                duration_seconds=0.0,
+                                video_id=video.id,
+                                team_id=team_id,
+                                user_id=user_id,
+                            )
+                            if rec is not None:
+                                rec.usage = {**(rec.usage or {}), "error_message": err_str}
+                                await rec.save(update_fields=["usage"])
+                        except Exception:
+                            logger.exception("billing record failed for rejected video submit %s", video.id)
             logger.warning(
                 "Video submit rejected: video_id=%s, scene_id=%s, model_config_id=%s",
                 video.id,
@@ -1006,14 +996,6 @@ class VideoController(CRUDBase[Video, dict, dict]):
             TaskStatusEnum.failed.value,
             TaskStatusEnum.cancelled.value,
         ):
-            # 已完成但成片文件未入库（如下载 302/网络故障）：有限次重下，确保生成成功即可显示
-            if (
-                video.status == TaskStatusEnum.completed.value
-                and not video.url
-                and video.external_task_id
-                and not (video.metadata or {}).get("provider_terminal")
-            ):
-                video = await self._redownload_completed_video(video)
             if (video.metadata or {}).get('agent_run_id'):
                 from services.creation_agent.video_settlement import settle_video
                 await settle_video(video)
@@ -1096,7 +1078,21 @@ class VideoController(CRUDBase[Video, dict, dict]):
         # 更新 Video 记录
         new_status = result["status"].value
         result_metadata = result.get("metadata") if isinstance(result.get("metadata"), dict) else {}
+        raw_progress = result.get("progress")
         metadata.update(cloud_generation_status=TaskStatusEnum(new_status).name.lower())
+        if new_status == TaskStatusEnum.completed.value:
+            metadata["progress"] = 100
+        elif isinstance(raw_progress, (int, float)) and not isinstance(raw_progress, bool):
+            clamped_progress = max(0, min(100, int(round(raw_progress))))
+            prev_progress = metadata.get("progress")
+            if (
+                new_status == TaskStatusEnum.running.value
+                and isinstance(prev_progress, (int, float))
+                and not isinstance(prev_progress, bool)
+            ):
+                metadata["progress"] = max(int(round(prev_progress)), clamped_progress)
+            else:
+                metadata["progress"] = clamped_progress
         metadata.pop("submission_uncertain", None)
         metadata.pop("submission_pending", None)
         if new_status in (TaskStatusEnum.failed.value, TaskStatusEnum.cancelled.value):
@@ -1251,6 +1247,17 @@ class VideoController(CRUDBase[Video, dict, dict]):
                 from models.agent_operation import AgentOperation
                 await AgentOperation.get_or_create(task_id=metadata['agent_run_id'], key='billing:video')
         await video.refresh_from_db()
+
+        if (
+            metadata.get("agent_run_id")
+            and new_status in {TaskStatusEnum.pending.value, TaskStatusEnum.running.value, TaskStatusEnum.queued.value}
+            and isinstance(video.progress, int)
+        ):
+            from models.ai_task import AiTask
+            await AiTask.filter(
+                id=metadata["agent_run_id"],
+                status__in=[TaskStatusEnum.pending.value, TaskStatusEnum.running.value, TaskStatusEnum.queued.value],
+            ).update(progress=video.progress)
 
         if agent_settlement:
             from services.creation_agent.video_settlement import settle_video

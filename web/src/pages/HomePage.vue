@@ -17,10 +17,15 @@ import { toGroupedSelectOption } from '@/shared/groupedModelOptions'
 import { maxVideoDuration, modelDuration } from '@/shared/videoDuration'
 import AgentActivity from '@/features/creation-agent/AgentActivity.vue'
 import { useAuthStore } from '@/features/auth/authStore'
+import { siteSettings } from '@/features/system/siteSettingsStore'
 import { clipApi, type ClipSummary } from '@/features/creation-agent/clipApi'
 import type { ImageGenerationModel, VideoGenerationModel, VideoReferenceMedia, ShowcaseWork } from '@/types'
 
 const route = useRoute(), router = useRouter(), auth = useAuthStore()
+const homeEyebrow = computed(() => {
+  const custom = siteSettings.data?.site_short_name?.trim()
+  return custom ? tr('捷元乐AIGC · 你的 AI 创作片场').replace(/^捷元乐AIGC/, custom) : tr('捷元乐AIGC · 你的 AI 创作片场')
+})
 const taskType = ref<'video' | 'image'>('video')
 const mode = ref<'direct' | 'agent'>('direct')
 const prompt = ref(''), modelId = ref(''), ratio = ref(''), resolution = ref(''), duration = ref('5')
@@ -78,12 +83,15 @@ const durations = computed(() => {
   return Array.from({ length: maxDuration - caps.duration_min + 1 }, (_, index) => String(index + caps.duration_min))
 })
 const referenceLimits = computed(() => {
-  if (taskType.value === 'image') return { image: 10, video: 0, audio: 0 }
+  if (taskType.value === 'image') {
+    const maxImgs = imageModel.value?.capabilities.max_reference_images
+    return { image: maxImgs === undefined ? 10 : (maxImgs === null ? Infinity : maxImgs), video: 0, audio: 0 }
+  }
   const caps = videoModel.value?.capabilities
   return {
-    image: caps?.max_reference_images ?? 0,
-    video: caps?.max_reference_videos ?? 0,
-    audio: caps?.max_reference_audios ?? 0,
+    image: !caps ? 0 : (caps.max_reference_images === null ? Infinity : caps.max_reference_images),
+    video: !caps ? 0 : (caps.max_reference_videos === null ? Infinity : caps.max_reference_videos),
+    audio: !caps ? 0 : (caps.max_reference_audios === null ? Infinity : caps.max_reference_audios),
   }
 })
 const uploadAccept = computed(() => [
@@ -300,7 +308,7 @@ async function create() {
       </section>
       <div v-else key="home" class="home-content">
         <header class="home-heading">
-          <span class="home-eyebrow"><Sparkles :size="14" aria-hidden="true" />{{ tr('捷元乐AIGC · 你的 AI 创作片场') }}</span>
+          <span class="home-eyebrow"><Sparkles :size="14" aria-hidden="true" />{{ homeEyebrow }}</span>
           <h1>{{ tr('具现想象') }} <span>{{ tr('一镜成片') }}</span></h1>
           <p>{{ tr('从灵感到画面，让每一个好故事都有自己的镜头。') }}</p>
         </header>

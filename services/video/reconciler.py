@@ -9,7 +9,6 @@ from datetime import datetime, timedelta, timezone
 
 from models.video import Video
 from services.video import recovery
-from tortoise.expressions import Q
 from utils.enums import AiTaskTypeEnum, TaskStatusEnum
 
 logger = logging.getLogger(__name__)
@@ -85,15 +84,9 @@ class VideoTaskReconciler:
         for video in expired:
             await recovery.expire(video)
         await self._expire_incomplete_submissions()
-        # 除未终态任务外，也收口"已完成但成片未入库"的视频（如下载故障），
-        # 由 query_status 内部做有限次重下，确保生成成功即可显示。
         query = Video.filter(
-            Q(status__in=_ACTIVE_STATUSES, external_task_id__not_isnull=True)
-            | Q(
-                status=TaskStatusEnum.completed.value,
-                url__isnull=True,
-                external_task_id__not_isnull=True,
-            ),
+            status__in=_ACTIVE_STATUSES,
+            external_task_id__not_isnull=True,
         )
         candidates = await query.filter(id__gt=self._cursor).order_by("id").limit(self._batch_size)
         if not candidates:

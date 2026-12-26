@@ -33,10 +33,12 @@ import ChapterAssetReuseDialog from '@/components/ChapterAssetReuseDialog.vue'
 import AppButton from '@/components/AppButton.vue'
 import ShortDramaWorkspaceShell from '@/components/ShortDramaWorkspaceShell.vue'
 import { useCreationAgentStore } from '@/features/creation-agent/store'
+import { parseGenerationError } from '@/shared/generationError'
 import { dismissWorkbenchNotice, isWorkbenchNoticeDismissed } from '@/features/workbench/interaction/dismissedNotices'
 import type { AgentChange } from '@/features/creation-agent/types'
 import { api, sleep, statusLabel } from '@/api'
 import { confirmAssetDeletion } from '@/shared/confirmCreativeDeletion'
+import { appConfirmState } from '@/shared/confirmDialog'
 import { notice } from '@/shared/notice'
 import { fallbackImage } from '@/shared/mediaFallback'
 import { readShortDramaSettings } from '@/shared/shortDramaProject'
@@ -60,13 +62,13 @@ const fallbackProject: ManualProjectMeta = {
   aspectRatio: '9:16',
   resolution: '720p',
   style: tr('写实通用'),
-  creationMode: 'manual',
+  creationMode: 'agent',
 }
 
 function readProjectMeta(): ManualProjectMeta {
   try {
     const stored = sessionStorage.getItem('short-drama-manual-project')
-    return stored ? { ...fallbackProject, ...JSON.parse(stored) } : fallbackProject
+    return stored ? { ...fallbackProject, ...JSON.parse(stored), creationMode: 'agent' } : fallbackProject
   } catch {
     return fallbackProject
   }
@@ -124,6 +126,10 @@ const isResizingSplit = ref(false)
 const splitShellRef = ref<HTMLElement | null>(null)
 const showBatchDialog = ref(false)
 const batchGenerating = ref(false)
+const batchSelectMode = ref(false)
+const batchDeleting = ref(false)
+const selectedBatchIds = ref(new Set<number>())
+const lastBatchToggledId = ref<number | null>(null)
 const submittingExtraction = ref(false)
 const extractionCompleted = ref(false)
 const extractionTask = ref<AiTask | null>(null)
@@ -132,6 +138,7 @@ const dismissedExtractionId = ref('')
 const refreshAssetButton = ref<InstanceType<typeof AppButton> | null>(null)
 const generatingAssetIds = ref(new Set<number>())
 const failedAssetIds = ref(new Set<number>())
+const failedAssetErrors = ref<Record<number, string>>({})
 const mergingAssetIds = ref(new Set<number>())
 const draggingAssetId = ref<number | null>(null)
 const mergeHoverTargetId = ref<number | null>(null)
@@ -179,6 +186,17 @@ const filteredVisibleAssets = computed(() => {
     return haystack.includes(query)
   })
 })
+const selectableFilteredAssets = computed(() => (
+  filteredVisibleAssets.value.filter(item => !mergingAssetIds.value.has(item.id))
+))
+const selectedBatchAssets = computed(() => (
+  visibleAssets.value.filter(item => selectedBatchIds.value.has(item.id))
+))
+const selectedBatchCount = computed(() => selectedBatchAssets.value.length)
+const allFilteredAssetsSelected = computed(() => (
+  selectableFilteredAssets.value.length > 0
+  && selectableFilteredAssets.value.every(item => selectedBatchIds.value.has(item.id))
+))
 const currentSelectedIndex = computed(() => (
   editingAsset.value
     ? filteredVisibleAssets.value.findIndex(item => item.id === editingAsset.value?.id)
@@ -399,7 +417,7 @@ async function loadProject(chapterId = selectedChapterId.value) {
       resolution: settings.resolution || project.value.resolution,
       style: settings.style || project.value.style,
       workflowKind: projectResponse.data.workflow_kind,
-      creationMode: projectResponse.data.author?.includes('Agent') ? 'agent' : 'manual',
+      creationMode: 'agent',
     }
     selectedChapter.value = chapterResponse?.data ?? null
     assets.value = assetResponse.data.items
@@ -423,6 +441,7 @@ async function loadProject(chapterId = selectedChapterId.value) {
 
 async function selectChapter(chapter: Chapter) {
   if (chapter.id === selectedChapter.value?.id) return
+  exitBatchSelectMode()
   extractionPollVersion++
   extractionCompleted.value = false
   extractionTask.value = null
@@ -503,6 +522,7 @@ async function refreshAgentChanges(changes: AgentChange[]) {
 
 async function setAssetScope(nextScope: AssetScope) {
   if (nextScope === assetScope.value) return
+  exitBatchSelectMode()
   const previousScope = assetScope.value
   assetScope.value = nextScope
   loading.value = true
@@ -674,7 +694,10 @@ async function removeAsset(asset: Asset) {
     await api.deleteAsset(asset.id)
     const wasSelected = editingAsset.value?.id === asset.id
     assets.value = assets.value.filter(item => item.id !== asset.id)
+    setAssetGenerating(asset.id, false)
+    setAssetFailed(asset.id, false)
     if (wasSelected) {
+      showAssetDialog.value = false
       editingAsset.value = null
       editingVariantId.value = undefined
       ensureDefaultSplitSelection()
@@ -683,6 +706,125 @@ async function removeAsset(asset: Asset) {
   } catch (error) {
     notice.error((error as Error).message)
   }
+}
+
+function enterBatchSelectMode() {
+  if (batchDeleting.value) return
+  clearMergeHover(true)
+  selectedBatchIds.value = new Set()
+  lastBatchToggledId.value = null
+  batchSelectMode.value = true
+}
+
+function exitBatchSelectMode() {
+  if (batchDeleting.value) return
+  batchSelectMode.value = false
+  selectedBatchIds.value = new Set()
+  lastBatchToggledId.value = null
+}
+
+function toggleBatchAssetSelection(asset: Asset, event?: MouseEvent) {
+  if (batchDeleting.value || mergingAssetIds.value.has(asset.id)) return
+  const nextChecked = !selectedBatchIds.value.has(asset.id)
+  const next = new Set(selectedBatchIds.value)
+  if (event?.shiftKey && lastBatchToggledId.value !== null) {
+    const list = filteredVisibleAssets.value
+    const startIndex = list.findIndex(item => item.id === lastBatchToggledId.value)
+    const endIndex = list.findIndex(item => item.id === asset.id)
+    if (startIndex >= 0 && endIndex >= 0) {
+      const from = Math.min(startIndex, endIndex)
+      const to = Math.max(startIndex, endIndex)
+      for (let index = from; index <= to; index++) {
+        const candidate = list[index]
+        if (!candidate || mergingAssetIds.value.has(candidate.id)) continue
+        nextChecked ? next.add(candidate.id) : next.delete(candidate.id)
+      }
+      selectedBatchIds.value = next
+      lastBatchToggledId.value = asset.id
+      return
+    }
+  }
+  nextChecked ? next.add(asset.id) : next.delete(asset.id)
+  selectedBatchIds.value = next
+  lastBatchToggledId.value = asset.id
+}
+
+function toggleSelectAllFilteredAssets() {
+  if (batchDeleting.value || !selectableFilteredAssets.value.length) return
+  const next = new Set(selectedBatchIds.value)
+  if (allFilteredAssetsSelected.value) {
+    for (const asset of selectableFilteredAssets.value) next.delete(asset.id)
+  } else {
+    for (const asset of selectableFilteredAssets.value) next.add(asset.id)
+  }
+  selectedBatchIds.value = next
+}
+
+async function removeSelectedAssets() {
+  const targets = selectedBatchAssets.value.filter(item => !mergingAssetIds.value.has(item.id))
+  if (!targets.length || batchDeleting.value) return
+  try {
+    if (!await confirmAssetDeletion(targets.map(item => ({ id: item.id, name: item.canonical_name })))) return
+  } catch (error) {
+    notice.error((error as Error).message)
+    return
+  }
+
+  batchDeleting.value = true
+  const deletedIds = new Set<number>()
+  let firstError: Error | null = null
+  try {
+    for (const target of targets) {
+      try {
+        await api.deleteAsset(target.id)
+        deletedIds.add(target.id)
+      } catch (error) {
+        firstError = error as Error
+        break
+      }
+    }
+    if (deletedIds.size > 0) {
+      const wasSelected = Boolean(editingAsset.value && deletedIds.has(editingAsset.value.id))
+      assets.value = assets.value.filter(item => !deletedIds.has(item.id))
+      for (const id of deletedIds) {
+        setAssetGenerating(id, false)
+        setAssetFailed(id, false)
+      }
+      const nextSelected = new Set(selectedBatchIds.value)
+      for (const id of deletedIds) nextSelected.delete(id)
+      selectedBatchIds.value = nextSelected
+      if (wasSelected) {
+        showAssetDialog.value = false
+        editingAsset.value = null
+        editingVariantId.value = undefined
+        ensureDefaultSplitSelection()
+      }
+    }
+  } finally {
+    batchDeleting.value = false
+  }
+
+  if (firstError) {
+    notice.error(
+      deletedIds.size > 0
+        ? tr('已删除 {p0} 项，剩余资产删除失败：{p1}', { p0: deletedIds.size, p1: firstError.message })
+        : firstError.message,
+    )
+    return
+  }
+  const deletedCount = deletedIds.size
+  const label = activeTabConfig.value.label
+  exitBatchSelectMode()
+  notice.success(tr('已删除 {p0} 项{p1}', { p0: deletedCount, p1: label }))
+}
+
+function onBatchKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Escape' || event.defaultPrevented || !batchSelectMode.value || batchDeleting.value) return
+  if (appConfirmState.open || showBatchDialog.value || showChapterAssetPicker.value) return
+  const target = event.target as HTMLElement | null
+  if (target?.classList?.contains('asset-search-bar__input') && assetSearchQuery.value) return
+  event.preventDefault()
+  exitBatchSelectMode()
 }
 
 function setAssetMerging(assetId: number, value: boolean) {
@@ -700,7 +842,7 @@ function clearMergeHover(clearSource = false) {
 }
 
 function startAssetDrag(event: DragEvent, asset: Asset) {
-  if (generatingAssetIds.value.has(asset.id) || mergingAssetIds.value.has(asset.id)) {
+  if (batchSelectMode.value || generatingAssetIds.value.has(asset.id) || mergingAssetIds.value.has(asset.id)) {
     event.preventDefault()
     return
   }
@@ -781,8 +923,12 @@ function finishAssetDrag() {
   clearMergeHover(true)
 }
 
-function handleAssetClick(asset: Asset) {
+function handleAssetClick(asset: Asset, event?: MouseEvent) {
   if (Date.now() < suppressAssetClickUntil || mergingAssetIds.value.has(asset.id)) return
+  if (batchSelectMode.value) {
+    toggleBatchAssetSelection(asset, event)
+    return
+  }
   openAssetDialog(asset)
 }
 
@@ -792,10 +938,14 @@ function setAssetGenerating(assetId: number, value: boolean) {
   generatingAssetIds.value = next
 }
 
-function setAssetFailed(assetId: number, value: boolean) {
+function setAssetFailed(assetId: number, value: boolean, reason = '') {
   const next = new Set(failedAssetIds.value)
   value ? next.add(assetId) : next.delete(assetId)
   failedAssetIds.value = next
+  const nextErrors = { ...failedAssetErrors.value }
+  if (value && reason.trim()) nextErrors[assetId] = reason.trim()
+  else delete nextErrors[assetId]
+  failedAssetErrors.value = nextErrors
 }
 
 async function monitorAssetGeneration(assetId: number, taskId: string, variantId?: number | null): Promise<boolean> {
@@ -823,13 +973,22 @@ async function monitorAssetGeneration(assetId: number, taskId: string, variantId
       }
       if (!current()) return false
       const completed = task.status === TaskStatusEnum.COMPLETED
-      if (!completed) failedTargets.value.add(targetKey)
-      setAssetFailed(assetId, !completed)
-      if (completed) await refreshAssets()
+      if (!completed) {
+        failedTargets.value.add(targetKey)
+        const reason = (task.error_message || '').trim() || tr('参考图生成失败，请检查提示词或模型参数')
+        setAssetFailed(assetId, true, reason)
+        notice.error(reason)
+      } else {
+        setAssetFailed(assetId, false)
+        await refreshAssets()
+      }
       return completed
-    } catch {
+    } catch (error) {
       if (current()) {
-        setAssetFailed(assetId, true)
+        const reason = error instanceof Error && error.message.trim()
+          ? error.message.trim()
+          : tr('参考图生成失败，请检查提示词或模型参数')
+        setAssetFailed(assetId, true, reason)
         failedTargets.value.add(targetKey)
       }
       return false
@@ -924,12 +1083,24 @@ onMounted(() => {
     if (!document.hidden && !loading.value) void resumeActiveGenerations()
   }, 5000)
   window.addEventListener('focus', refreshVisibleWorkspace)
+  window.addEventListener('keydown', onBatchKeydown)
   document.addEventListener('visibilitychange', refreshVisibleWorkspace)
 })
 watch(activeTab, () => {
   clearMergeHover(true)
+  exitBatchSelectMode()
   assetSearchQuery.value = ''
   ensureDefaultSplitSelection()
+})
+watch(visibleAssets, (list) => {
+  if (selectedBatchIds.value.size) {
+    const validIds = new Set(list.map(item => item.id))
+    const pruned = new Set([...selectedBatchIds.value].filter(id => validIds.has(id)))
+    if (pruned.size !== selectedBatchIds.value.size) selectedBatchIds.value = pruned
+  }
+  if (!list.length && batchSelectMode.value && !batchDeleting.value) {
+    exitBatchSelectMode()
+  }
 })
 onBeforeUnmount(() => {
   pageAlive = false
@@ -938,6 +1109,7 @@ onBeforeUnmount(() => {
   clearInterval(generationDiscoveryTimer)
   stopSplitResize()
   window.removeEventListener('focus', refreshVisibleWorkspace)
+  window.removeEventListener('keydown', onBatchKeydown)
   document.removeEventListener('visibilitychange', refreshVisibleWorkspace)
   clearMergeHover(true)
 })
@@ -957,6 +1129,8 @@ onBeforeUnmount(() => {
       :chapters="chapters"
       :active-chapter-id="selectedChapter?.id || 0"
       :agent-targets="showAssetDialog ? (editingVariantId ? [{ kind: 'variant', id: editingVariantId }] : editingAsset ? [{ kind: 'asset', id: editingAsset.id }] : []) : []"
+      :assistant-busy="extractionBusy || batchGenerating || generatingAssetIds.size > 0"
+      :assistant-status="extractionBusy ? tr('正在提取资产…') : tr('正在生成设定图…')"
       @select-chapter="selectChapter"
       @prompts-changed="refreshAgentChanges"
     >
@@ -1055,27 +1229,74 @@ onBeforeUnmount(() => {
               </div>
             </div>
 
-            <div v-if="!loading && visibleAssets.length" class="asset-search-bar">
-              <Search class="asset-search-bar__icon" :size="15" aria-hidden="true" />
-              <input
-                v-model="assetSearchQuery"
-                class="asset-search-bar__input"
-                type="search"
-                :placeholder="tr('搜索资产名称、描述…')"
-                :aria-label="tr('搜索资产名称、描述…')"
-              />
+            <div v-if="!loading && visibleAssets.length" class="asset-search-bar" :class="{ 'is-batch-mode': batchSelectMode }">
+              <div class="asset-search-bar__field">
+                <Search class="asset-search-bar__icon" :size="15" aria-hidden="true" />
+                <input
+                  v-model="assetSearchQuery"
+                  class="asset-search-bar__input"
+                  type="search"
+                  :placeholder="tr('搜索资产名称、描述…')"
+                  :aria-label="tr('搜索资产名称、描述…')"
+                />
+                <AppButton
+                  v-if="assetSearchQuery"
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  icon-only
+                  :aria-label="tr('清除搜索')"
+                  :title="tr('清除搜索')"
+                  @click="assetSearchQuery = ''"
+                >
+                  <X :size="14" />
+                </AppButton>
+              </div>
+              <i class="asset-search-bar__divider" aria-hidden="true" />
               <AppButton
-                v-if="assetSearchQuery"
+                v-if="!batchSelectMode"
                 type="button"
                 variant="ghost"
                 size="xs"
-                icon-only
-                :aria-label="tr('清除搜索')"
-                :title="tr('清除搜索')"
-                @click="assetSearchQuery = ''"
+                class="asset-batch-toggle"
+                :disabled="extractionBusy || batchDeleting"
+                @click="enterBatchSelectMode"
               >
-                <X :size="14" />
+                <Trash2 :size="13" aria-hidden="true" />{{ tr('批量删除') }}
               </AppButton>
+              <div v-else class="asset-batch-actions" role="toolbar" :aria-label="tr('批量删除操作')">
+                <span class="asset-batch-count" role="status" aria-live="polite">{{ tr('已选择 {p0} 项', { p0: selectedBatchCount }) }}</span>
+                <AppButton
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  :disabled="!selectableFilteredAssets.length || batchDeleting"
+                  @click="toggleSelectAllFilteredAssets"
+                >
+                  {{ allFilteredAssetsSelected ? tr('取消全选') : tr('全选') }}
+                </AppButton>
+                <AppButton
+                  type="button"
+                  variant="danger"
+                  size="xs"
+                  class="asset-batch-delete-confirm"
+                  :loading="batchDeleting"
+                  :disabled="!selectedBatchCount || batchDeleting"
+                  @click="removeSelectedAssets"
+                >
+                  <Trash2 v-if="!batchDeleting" :size="13" aria-hidden="true" />
+                  {{ batchDeleting ? tr('删除中…') : selectedBatchCount ? tr('删除 ({p0})', { p0: selectedBatchCount }) : tr('删除') }}
+                </AppButton>
+                <AppButton
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  :disabled="batchDeleting"
+                  @click="exitBatchSelectMode"
+                >
+                  {{ tr('取消') }}
+                </AppButton>
+              </div>
             </div>
 
             <div v-if="loading" class="workspace-state"><RefreshCw class="is-spinning" :size="28" /><span>{{ tr('正在加载项目…') }}</span></div>
@@ -1100,13 +1321,15 @@ onBeforeUnmount(() => {
                 :key="asset.id"
                 class="asset-card"
                 :class="{
-                  'is-selected': showAssetDialog && editingAsset?.id === asset.id,
+                  'is-selected': !batchSelectMode && showAssetDialog && editingAsset?.id === asset.id,
+                  'is-batch-mode': batchSelectMode,
+                  'is-batch-checked': batchSelectMode && selectedBatchIds.has(asset.id),
                   'is-drag-source': draggingAssetId === asset.id,
                   'is-merge-target': mergeHoverTargetId === asset.id,
                   'is-merge-armed': mergeArmedTargetId === asset.id,
                   'is-merging': mergingAssetIds.has(asset.id),
                 }"
-                :draggable="!generatingAssetIds.has(asset.id) && !mergingAssetIds.has(asset.id)"
+                :draggable="!batchSelectMode && !generatingAssetIds.has(asset.id) && !mergingAssetIds.has(asset.id)"
                 :aria-grabbed="draggingAssetId === asset.id"
                 @dragstart="startAssetDrag($event, asset)"
                 @dragenter.prevent="enterMergeTarget(asset)"
@@ -1115,7 +1338,13 @@ onBeforeUnmount(() => {
                 @drop="dropAsset($event, asset)"
                 @dragend="finishAssetDrag"
               >
-                <button class="asset-card-open" type="button" :aria-label="tr('查看并编辑{p0}：{p1}', { p0: activeTabConfig.label, p1: asset.canonical_name })" @click="handleAssetClick(asset)">
+                <button
+                  class="asset-card-open"
+                  type="button"
+                  :aria-label="batchSelectMode ? tr('选择{p0}：{p1}', { p0: activeTabConfig.label, p1: asset.canonical_name }) : tr('查看并编辑{p0}：{p1}', { p0: activeTabConfig.label, p1: asset.canonical_name })"
+                  :aria-pressed="batchSelectMode ? selectedBatchIds.has(asset.id) : undefined"
+                  @click="handleAssetClick(asset, $event)"
+                >
                   <div class="asset-visual" :class="{ 'is-generating': generatingAssetIds.has(asset.id), 'is-empty': !asset.main_image }">
                     <div v-if="generatingAssetIds.has(asset.id)" class="asset-generating-placeholder" role="status" aria-live="polite">
                       <span><LoaderCircle :size="24" /></span>
@@ -1145,29 +1374,51 @@ onBeforeUnmount(() => {
                     </div>
                   </div>
                 </button>
-                <div class="asset-card-body" @click="handleAssetClick(asset)">
+                <div class="asset-card-body" @click="handleAssetClick(asset, $event)">
                   <strong class="asset-card-title" :title="asset.canonical_name">{{ asset.canonical_name }}</strong>
+                  <p
+                    v-if="failedAssetErrors[asset.id]"
+                    class="asset-card-error"
+                    role="alert"
+                    :title="parseGenerationError(failedAssetErrors[asset.id]!).detail"
+                  >
+                    {{ parseGenerationError(failedAssetErrors[asset.id]!).summary }}
+                  </p>
                   <p class="asset-card-summary">
                     <span>{{ 1 + (asset.variants?.length || 0) }} {{ tr('个形象') }}</span>
                     <i aria-hidden="true" />
                     <span>{{ asset.description || tr('尚未填写{p0}描述', { p0: activeTabConfig.label }) }}</span>
                   </p>
                 </div>
-                <div class="asset-assistant-action">
+                <div class="asset-assistant-action" @click="batchSelectMode && handleAssetClick(asset, $event)">
                   <button
                     v-if="activeTab === 'character'"
                     type="button"
                     class="asset-voice-chip"
                     :class="{ 'has-voice': Boolean(assetVoiceName(asset)) }"
+                    :disabled="batchSelectMode"
                     @click="openAssetDialog(asset)"
                   >
                     <Volume2 :size="13" aria-hidden="true" />
                     <span>{{ assetVoiceName(asset) || tr('未配置音色') }}</span>
                   </button>
                   <span v-else class="asset-type-meta">{{ 1 + (asset.variants?.length || 0) }} {{ tr('个形象') }}</span>
-                  <AppButton variant="soft" size="xs" :aria-label="tr('用助手修改{p0}', { p0: asset.canonical_name })" @click="workspaceShell?.editWithAssistant([{ target: { kind: 'asset', id: asset.id }, label: asset.canonical_name }])"><Bot :size="14" />{{ tr('用助手修改') }}</AppButton>
+                  <AppButton variant="soft" size="xs" :disabled="batchSelectMode" :aria-label="tr('用助手修改{p0}', { p0: asset.canonical_name })" @click="workspaceShell?.editWithAssistant([{ target: { kind: 'asset', id: asset.id }, label: asset.canonical_name }])"><Bot :size="14" />{{ tr('用助手修改') }}</AppButton>
                 </div>
-                <div class="asset-card-actions" :aria-label="tr('资产操作')">
+                <button
+                  v-if="batchSelectMode"
+                  type="button"
+                  class="asset-batch-check"
+                  :class="{ 'is-checked': selectedBatchIds.has(asset.id) }"
+                  role="checkbox"
+                  :aria-checked="selectedBatchIds.has(asset.id)"
+                  :aria-label="tr('选择{p0}', { p0: asset.canonical_name })"
+                  :disabled="batchDeleting || mergingAssetIds.has(asset.id)"
+                  @click.stop="toggleBatchAssetSelection(asset, $event)"
+                >
+                  <Check v-if="selectedBatchIds.has(asset.id)" :size="13" aria-hidden="true" />
+                </button>
+                <div v-else class="asset-card-actions" :aria-label="tr('资产操作')">
                   <AppButton class="asset-card-action" type="button" variant="ghost" size="xs" icon-only :data-tooltip="tr('编辑')" :title="tr('编辑')" :disabled="mergingAssetIds.has(asset.id)" :aria-label="tr('编辑{p0}', { p0: asset.canonical_name })" @click="openAssetDialog(asset)"><Pencil :size="14" /></AppButton>
                   <AppButton class="asset-card-action" type="button" variant="ghost" size="xs" icon-only :data-tooltip="tr('本地上传')" :title="tr('本地上传')" :disabled="mergingAssetIds.has(asset.id)" :aria-label="tr('为{p0}本地上传图片', { p0: asset.canonical_name })" @click="openAssetDialog(asset, 'upload')"><Upload :size="14" /></AppButton>
                   <AppButton class="asset-card-action is-danger" type="button" variant="ghost" size="xs" icon-only :data-tooltip="tr('删除')" :title="tr('删除')" :disabled="mergingAssetIds.has(asset.id)" :aria-label="tr('删除{p0}', { p0: asset.canonical_name })" @click="removeAsset(asset)"><Trash2 :size="14" /></AppButton>
@@ -1436,9 +1687,9 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 38px;
+  min-height: 38px;
   margin-top: 14px;
-  padding: 0 10px 0 12px;
+  padding: 0 8px 0 12px;
   border: 1px solid var(--app-border);
   border-radius: 10px;
   background: var(--app-surface);
@@ -1447,6 +1698,20 @@ onBeforeUnmount(() => {
 .asset-search-bar:focus-within {
   border-color: var(--app-accent);
   box-shadow: 0 0 0 3px var(--app-accent-soft);
+}
+.asset-search-bar.is-batch-mode {
+  border-color: color-mix(in srgb, var(--creation-danger) 36%, var(--app-border));
+}
+.asset-search-bar.is-batch-mode:focus-within {
+  border-color: var(--app-accent);
+}
+.asset-search-bar__field {
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  gap: 8px;
+  min-width: 120px;
+  height: 36px;
 }
 .asset-search-bar__icon {
   flex-shrink: 0;
@@ -1469,6 +1734,34 @@ onBeforeUnmount(() => {
 }
 .asset-search-bar__input::-webkit-search-cancel-button {
   display: none;
+}
+.asset-search-bar__divider {
+  width: 1px;
+  height: 16px;
+  flex-shrink: 0;
+  background: var(--app-border);
+}
+.asset-batch-toggle {
+  flex-shrink: 0;
+  color: var(--app-text-secondary);
+}
+.asset-search-bar :deep(.asset-batch-toggle.app-button--ghost:hover:not(:disabled)),
+.asset-search-bar :deep(.asset-batch-toggle.app-button--ghost:focus-visible) {
+  color: var(--creation-danger);
+  background: color-mix(in srgb, var(--creation-danger) 10%, transparent);
+}
+.asset-batch-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.asset-batch-count {
+  padding: 0 6px;
+  color: var(--app-text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
 }
 
 .extraction-task-status { display: grid; grid-template-columns: 38px minmax(0, 1fr) auto; align-items: center; gap: 12px; margin-top: 14px; padding: 13px 15px; border: 1px solid var(--app-border); border-radius: 12px; color: var(--app-text-secondary); background: var(--app-surface); }
@@ -1500,6 +1793,63 @@ onBeforeUnmount(() => {
 .asset-card.is-selected {
   border-color: var(--app-accent);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--app-accent) 24%, transparent), var(--app-shadow);
+}
+.asset-card.is-batch-mode {
+  cursor: pointer;
+}
+.asset-card.is-batch-mode:active {
+  cursor: pointer;
+}
+.asset-card.is-batch-checked {
+  border-color: var(--creation-danger);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--creation-danger) 24%, transparent), var(--app-shadow);
+}
+.asset-card.is-batch-mode .asset-assistant-action {
+  cursor: pointer;
+}
+.asset-card.is-batch-mode .asset-voice-chip:disabled {
+  opacity: .55;
+  pointer-events: none;
+}
+.asset-card.is-batch-mode .asset-assistant-action :deep(.app-button:disabled) {
+  pointer-events: none;
+}
+.asset-batch-check {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 4;
+  display: grid;
+  width: 24px;
+  height: 24px;
+  place-items: center;
+  padding: 0;
+  border: 1.5px solid var(--app-border-strong);
+  border-radius: 7px;
+  outline: 0;
+  color: transparent;
+  background: var(--app-surface-raised);
+  box-shadow: 0 4px 12px rgb(20 22 28 / 16%);
+  backdrop-filter: blur(8px);
+  cursor: pointer;
+  transition: border-color .16s ease, background-color .16s ease, color .16s ease, transform .14s ease;
+}
+.asset-batch-check:hover:not(:disabled),
+.asset-card.is-batch-mode:hover .asset-batch-check:not(.is-checked):not(:disabled) {
+  border-color: var(--creation-danger);
+}
+.asset-batch-check:focus-visible {
+  border-color: var(--creation-danger);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--creation-danger) 26%, transparent);
+}
+.asset-batch-check.is-checked {
+  border-color: #c94a58;
+  color: #fff;
+  background: #c94a58;
+}
+.asset-batch-check:disabled {
+  opacity: .45;
+  cursor: not-allowed;
 }
 .asset-card.is-drag-source { opacity: .38; transform: scale(.985); }
 .asset-card.is-merge-target { border-color: var(--app-accent); box-shadow: 0 0 0 3px var(--app-accent-soft),var(--app-shadow); transform: translateY(-2px); }
@@ -1669,6 +2019,20 @@ onBeforeUnmount(() => {
   .manual-workspace { padding: 14px 16px 20px; }
   .asset-toolbar { gap: 10px; }
   .asset-summary { width: 100%; }
+  .asset-search-bar.is-batch-mode {
+    flex-wrap: wrap;
+    padding-top: 4px;
+    padding-bottom: 6px;
+  }
+  .asset-search-bar.is-batch-mode .asset-search-bar__divider {
+    display: none;
+  }
+  .asset-search-bar.is-batch-mode .asset-batch-actions {
+    width: 100%;
+    justify-content: flex-end;
+    padding-top: 4px;
+    border-top: 1px solid var(--app-border);
+  }
   .manual-stage-footer { padding: 10px 16px; }
   .manual-stage-footer > span { display: none; }
 }
@@ -1708,6 +2072,26 @@ onBeforeUnmount(() => {
 }
 
 .is-spinning { animation: spin .8s linear infinite; }
+.asset-card-error {
+  margin: 4px 0 4px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--app-danger, #dc2626) 24%, transparent);
+  background: color-mix(in srgb, var(--app-danger, #dc2626) 7%, var(--app-surface));
+  color: var(--app-danger, #dc2626);
+  font-size: 12px;
+  line-height: 1.45;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+:root[data-app-theme='dark'] .asset-card-error {
+  border-color: color-mix(in srgb, #f87171 28%, transparent);
+  background: color-mix(in srgb, #ef4444 12%, var(--app-surface));
+  color: #fca5a5;
+}
 @keyframes spin { to { transform: rotate(360deg); } }
 @keyframes generation-shimmer { 55%,100% { transform: translateX(100%); } }
 @keyframes generation-pulse { 70%,100% { box-shadow: 0 0 0 7px rgb(104 106 245 / 0%); } }

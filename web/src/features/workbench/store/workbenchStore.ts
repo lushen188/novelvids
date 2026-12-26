@@ -2326,7 +2326,7 @@ export const useWorkbenchStore = defineStore('novel-workbench', {
               this.rebuildGraph()
             }
             return current
-          }, { signal: controller.signal, intervalMs: 4000, terminalStatuses: terminal,
+          }, { signal: controller.signal, intervalMs: 3000, terminalStatuses: terminal,
             retryOnError: retryableStatusError, requestTimeoutMs: 45_000 })
         }
         video.status === TaskStatusEnum.COMPLETED ? notice.success(tr('视频生成完成')) : notice.error(String(video.metadata?.error || tr('视频生成失败')))
@@ -2356,7 +2356,7 @@ export const useWorkbenchStore = defineStore('novel-workbench', {
             this.rebuildGraph()
           }
           return current
-        }, { signal: controller.signal, intervalMs: 4000, terminalStatuses: terminal,
+        }, { signal: controller.signal, intervalMs: 3000, terminalStatuses: terminal,
           retryOnError: retryableStatusError, requestTimeoutMs: 45_000 })
         if (!controller.signal.aborted) {
           video.status === TaskStatusEnum.COMPLETED

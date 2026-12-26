@@ -20,13 +20,29 @@ const editor = ref(false)
 const copyEditor = ref(false)
 const selected = computed(() => skills.value.find(skill => skill.id === props.modelValue))
 const title = computed(() => tr(props.capsule
-  ? { story: '默认故事技能', screenplay: '默认剧本技能', assets: '默认资产技能', storyboard: '默认分镜技能' }[props.task]
-  : { story: '故事分析技能', screenplay: '剧本改编技能', assets: '资产提取技能', storyboard: '分镜生成技能' }[props.task]))
+  ? {
+      story: '默认故事技能',
+      screenplay: '默认剧本技能',
+      assets: '默认资产技能',
+      storyboard: '默认分镜技能',
+      image: '默认图像技能',
+      video: '默认视频技能',
+    }[props.task]
+  : {
+      story: '故事分析技能',
+      screenplay: '剧本改编技能',
+      assets: '资产提取技能',
+      storyboard: '分镜生成技能',
+      image: '图像生成技能',
+      video: '视频生成技能',
+    }[props.task]))
 const capsuleSavedHint = computed(() => tr({
   storyboard: '已设为默认，分镜页生成也将使用该技能',
   screenplay: '已设为默认，剧本页生成也将使用该技能',
   assets: '已设为默认，资产页提取也将使用该技能',
   story: '已设为默认，故事分析也将使用该技能',
+  image: '已设为默认，图像生成与改图也将使用该技能',
+  video: '已设为默认，视频生成与提示词优化也将使用该技能',
 }[props.task]))
 let statusTimer: ReturnType<typeof setTimeout> | undefined
 const builtinCount = computed(() => skills.value.filter(skill => skill.builtin).length)
@@ -118,7 +134,8 @@ async function setDefault() {
   <div class="task-skill-picker" :class="{ 'is-capsule': capsule, 'is-busy': loading || saving, 'is-disabled': disabled, 'is-error': Boolean(error && !editor) }">
     <div class="skill-controls">
       <span :id="`${id}-label`" class="skill-label">{{ title }}</span>
-      <AppSelect :model-value="modelValue === undefined ? '' : String(modelValue)" :options="options" :ariaLabel="title" density="compact"
+      <span v-if="capsule" class="capsule-divider" aria-hidden="true" />
+      <AppSelect :model-value="modelValue === undefined ? '' : String(modelValue)" :options="options" :ariaLabel="title" density="compact" :variant="capsule ? 'ghost' : 'default'"
         :disabled="disabled || loading || saving || !!editor || !skills.length"
         @update:model-value="onSelect($event)" />
       <template v-if="!capsule">
@@ -144,8 +161,10 @@ async function setDefault() {
 .skill-controls { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
 .skill-label { font-size: 11px; color: var(--app-text-secondary); white-space: nowrap; }
 .skill-controls > .app-select { min-inline-size: 0; max-inline-size: min(22rem, 100%); }
-.task-skill-picker.is-capsule .skill-controls { flex-wrap: nowrap; gap: 6px; padding: 2px 6px; border-radius: 8px; background: var(--app-surface-muted); border: 1px solid var(--app-border); width: fit-content; max-width: 100%; transition: border-color .15s ease, background-color .15s ease, opacity .15s ease; }
-.task-skill-picker.is-capsule:not(.is-disabled):not(.is-busy) .skill-controls:hover { border-color: var(--app-border-strong); background: var(--app-surface-hover); }
+.task-skill-picker.is-capsule .skill-controls { flex-wrap: nowrap; gap: 4px; min-height: 26px; padding: 1px 4px 1px 10px; border-radius: 999px; background: color-mix(in srgb, var(--app-accent-soft) 36%, var(--app-surface-muted)); border: 1px solid color-mix(in srgb, var(--app-accent) 18%, var(--app-border)); width: fit-content; max-width: 100%; transition: border-color .15s ease, background-color .15s ease, opacity .15s ease; }
+.task-skill-picker.is-capsule .skill-label { font-size: 11px; font-weight: 520; color: var(--app-text-muted); }
+.capsule-divider { width: 1px; height: 11px; flex: none; background: color-mix(in srgb, var(--app-border-strong) 75%, transparent); margin-inline: 2px 0; }
+.task-skill-picker.is-capsule:not(.is-disabled):not(.is-busy) .skill-controls:hover { border-color: color-mix(in srgb, var(--app-accent) 36%, var(--app-border-strong)); background: color-mix(in srgb, var(--app-accent-soft) 52%, var(--app-surface-hover)); }
 .task-skill-picker.is-capsule .skill-controls:focus-within { border-color: var(--app-accent); }
 .task-skill-picker.is-capsule.is-error .skill-controls { border-color: color-mix(in srgb, var(--creation-danger, #b33645) 55%, var(--app-border)); }
 .task-skill-picker.is-capsule.is-disabled .skill-controls { opacity: .72; }

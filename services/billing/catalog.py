@@ -93,6 +93,7 @@ VIDEO_PRICING: dict[str, dict] = {
         "type": "video",
         "currency": "CNY",
         "billing_unit": "second",
+        "reference_video_rounding": "nearest_second",
         "prices": {"480p": 0.0, "720p": 0.0, "1080p": 0.0},
         "video_reference_prices": {"480p": 0.0, "720p": 0.0, "1080p": 0.0},
     },
@@ -105,6 +106,12 @@ ASR_PRICING: dict[str, dict] = {
         "currency": "CNY",
         "billing_unit": "minute",
         "price_per_minute": 0.015,
+    },
+    "volc.seedasr.sauc.duration": {
+        "type": "asr",
+        "currency": "CNY",
+        "billing_unit": "minute",
+        "price_per_minute": 0.016667,
     },
 }
 

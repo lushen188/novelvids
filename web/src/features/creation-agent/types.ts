@@ -10,7 +10,7 @@ export interface PromptTargetStatus extends AgentTarget {
 }
 
 export interface AgentChangeItem {
-  kind: AgentTarget['kind'] | 'chapter'
+  kind: AgentTarget['kind'] | 'chapter' | 'project'
   target_id: number
   asset_id?: number | null
   target_label?: string | null
@@ -53,7 +53,28 @@ export interface AgentConversation {
   title?: string
 }
 
-export interface ProductionReceipt { scene_id?: number; saved?: boolean; task_id: string; operation: string; status: number; stage?: string | null; error?: string | null; started_at?: string | null; finished_at?: string | null; story_review_progress?: { completed: number; total: number } }
+export interface ProductionReceipt {
+  scene_id?: number
+  asset_id?: number
+  variant_id?: number
+  target_kind?: 'asset' | 'variant' | 'scene' | 'chapter'
+  target_id?: number
+  target_label?: string
+  input_images?: string[]
+  output_images?: string[]
+  output_video?: string
+  edit_instruction?: string
+  saved?: boolean
+  task_id: string
+  operation: string
+  status: number
+  progress?: number
+  stage?: string | null
+  error?: string | null
+  started_at?: string | null
+  finished_at?: string | null
+  story_review_progress?: { completed: number; total: number }
+}
 
 export interface AgentActivityStep {
   id: string
@@ -162,6 +183,8 @@ export interface AgentRunInput {
   message: string
   chapter_id: number | null
   model_config_id: number | null
+  skill_id?: number | null
+  skill_task?: 'story' | 'screenplay' | 'assets' | 'storyboard' | 'image' | 'video' | null
   targets: AgentTarget[]
   focus_targets?: AgentTarget[]
   workspace_context?: { phase: 'script' | 'settings' | 'storyboard' | 'video' } | null
