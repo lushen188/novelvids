@@ -17,6 +17,8 @@ from utils.image_protocol import ImageApiProtocol
 COMMON_RATIOS = ("16:9", "4:3", "1:1", "3:4", "9:16", "21:9", "adaptive")
 # 拾绘 HappyWan 文档仅提供固定比例，没有自适应档位。
 HAPPYWAN_RATIOS = ("16:9", "9:16", "1:1", "4:3", "3:4", "21:9")
+# 拾绘 Muse 文档提供 12 种固定比例，同样没有自适应档位。
+MUSE_RATIOS = ("16:9", "9:16", "1:1", "4:3", "3:4", "3:2", "2:3", "4:5", "5:4", "16:10", "1:2", "9:21")
 GENERATION_MODES = ("reference", "keyframes")
 
 
@@ -360,6 +362,61 @@ CAPABILITIES: dict[VideoGenerationModelTypeEnum, VideoModelCapabilities] = {
         max_request_size_mb=64,
         default_resolution="720p",
         default_aspect_ratio="16:9",
+    ),
+    # 拾绘 Doubao Seedance 2.6：参考素材生视频 / 文生视频，4–30 秒逐秒可选，6 种固定比例；
+    # 文档未提供首尾帧模式。拾绘目录含 4 个套餐，分辨率各不相同
+    # （720p / 480p+720p+1080p / 720p+1080p+4k），参考上限 30 图 / 10 视频 / 10 音频
+    # （flash 套餐为 10 / 5 / 5）。此处取各套餐并集，默认 720p 为四个套餐共有档位；
+    # 套餐不支持的档位由拾绘侧拒绝（HTTP 400，不计费），后台可按实际套餐用能力覆盖收窄。
+    VideoGenerationModelTypeEnum.seedance_2_6: VideoModelCapabilities(
+        resolutions=("480p", "720p", "1080p", "4k"),
+        aspect_ratios=HAPPYWAN_RATIOS,
+        aspect_ratios_by_mode={"reference": HAPPYWAN_RATIOS},
+        output_formats=("mp4",),
+        generation_modes=("reference",),
+        duration_min=4,
+        duration_max=30,
+        supports_auto_duration=False,
+        supports_audio=True,
+        max_reference_images=30,
+        max_reference_videos=10,
+        max_reference_audios=10,
+        reference_video_duration_max=30,
+        reference_video_total_duration_max=30,
+        reference_audio_duration_max=30,
+        reference_audio_total_duration_max=30,
+        reference_audio_duration_min=2,
+        max_request_size_mb=64,
+        default_resolution="720p",
+        default_aspect_ratio="16:9",
+    ),
+    # 拾绘 Muse：文生视频 / 首帧生视频 / 参考图生视频，仅 720p，12 种固定比例；
+    # 不支持参考视频与参考音频，参考图单文件 ≤10 MiB。时长取两个套餐的并集 1–30 秒
+    # （muse-video 套餐为 1–10 秒）。平台首尾帧模式要求首尾两帧同时上传，无法表达
+    # 拾绘的「仅首帧」，故只开放参考素材模式，单张首帧需求同样按参考图提交。
+    VideoGenerationModelTypeEnum.muse: VideoModelCapabilities(
+        resolutions=("720p",),
+        aspect_ratios=MUSE_RATIOS,
+        aspect_ratios_by_mode={"reference": MUSE_RATIOS},
+        output_formats=("mp4",),
+        generation_modes=("reference",),
+        duration_min=1,
+        duration_max=30,
+        supports_auto_duration=False,
+        supports_audio=False,
+        max_reference_images=10,
+        max_reference_videos=0,
+        max_reference_audios=0,
+        reference_video_duration_max=0,
+        reference_video_total_duration_max=0,
+        reference_audio_duration_max=0,
+        reference_audio_total_duration_max=0,
+        reference_audio_duration_min=0,
+        max_request_size_mb=None,
+        reference_image_max_size_mb=10,
+        default_resolution="720p",
+        default_aspect_ratio="16:9",
+        default_generate_audio=False,
     ),
 }
 

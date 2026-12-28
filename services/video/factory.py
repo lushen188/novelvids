@@ -109,4 +109,11 @@ video_generator_factory = VideoGeneratorFactory({
     VideoGenerationModelTypeEnum.happywan: VideoGeneratorAdapterSpec(
         SeedanceGenerator, VideoModelTypeEnum.wan
     ),
+    # 拾绘渠道的 Doubao Seedance 2.6 与 Muse 同样走火山方舟兼容格式，复用 Seedance 适配器。
+    VideoGenerationModelTypeEnum.seedance_2_6: VideoGeneratorAdapterSpec(
+        SeedanceGenerator, VideoModelTypeEnum.seedance
+    ),
+    VideoGenerationModelTypeEnum.muse: VideoGeneratorAdapterSpec(
+        SeedanceGenerator, VideoModelTypeEnum.muse
+    ),
 }, protocol_registry={ImageApiProtocol.unified_video: UnifiedVideoGenerator, ImageApiProtocol.novelvids: UnifiedVideoGenerator})

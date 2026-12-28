@@ -147,6 +147,86 @@ def test_happywan_follows_shihui_documented_capabilities():
             )
 
 
+def test_seedance_2_6_follows_shihui_documented_capabilities():
+    capabilities = capabilities_for("seedance_2_6")
+    assert capabilities.api_protocol == ImageApiProtocol.volcengine_ark
+    assert capabilities.resolutions == ("480p", "720p", "1080p", "4k")
+    assert capabilities.default_resolution == "720p"
+    assert capabilities.aspect_ratios == ("16:9", "9:16", "1:1", "4:3", "3:4", "21:9")
+    assert (capabilities.duration_min, capabilities.duration_max) == (4, 30)
+    assert (capabilities.max_reference_images, capabilities.max_reference_videos, capabilities.max_reference_audios) == (30, 10, 10)
+    assert capabilities.generation_modes == ("reference",)
+
+    selected = validate_selection(
+        "seedance_2_6",
+        generation_mode="reference",
+        resolution="4k",
+        aspect_ratio="21:9",
+        duration=30,
+        output_format="mp4",
+        generate_audio=True,
+    )
+    assert (selected.resolution, selected.aspect_ratio, selected.duration) == ("4k", "21:9", 30)
+    for mode, ratio, duration in (("keyframes", "16:9", 10), ("reference", "adaptive", 10), ("reference", "16:9", 31)):
+        with pytest.raises(HTTPException):
+            validate_selection(
+                "seedance_2_6",
+                generation_mode=mode,
+                resolution="720p",
+                aspect_ratio=ratio,
+                duration=duration,
+                output_format="mp4",
+                generate_audio=True,
+            )
+
+
+def test_muse_follows_shihui_documented_capabilities():
+    capabilities = capabilities_for("muse")
+    assert capabilities.api_protocol == ImageApiProtocol.volcengine_ark
+    assert capabilities.resolutions == ("720p",)
+    assert len(capabilities.aspect_ratios) == 12
+    assert "9:21" in capabilities.aspect_ratios
+    assert "adaptive" not in capabilities.aspect_ratios
+    assert (capabilities.duration_min, capabilities.duration_max) == (1, 30)
+    assert (capabilities.max_reference_images, capabilities.max_reference_videos, capabilities.max_reference_audios) == (10, 0, 0)
+    assert capabilities.reference_image_max_size_mb == 10
+    assert capabilities.supports_audio is False
+    assert capabilities.default_generate_audio is False
+    assert capabilities.generation_modes == ("reference",)
+
+    selected = validate_selection(
+        "muse",
+        generation_mode="reference",
+        resolution="720p",
+        aspect_ratio="9:21",
+        duration=1,
+        output_format="mp4",
+        generate_audio=None,
+    )
+    assert (selected.resolution, selected.aspect_ratio, selected.duration, selected.generate_audio) == ("720p", "9:21", 1, False)
+    with pytest.raises(HTTPException, match="音频"):
+        validate_selection(
+            "muse",
+            generation_mode="reference",
+            resolution="720p",
+            aspect_ratio="16:9",
+            duration=5,
+            output_format="mp4",
+            generate_audio=True,
+        )
+    for mode, resolution, duration in (("keyframes", "720p", 5), ("reference", "1080p", 5), ("reference", "720p", 31)):
+        with pytest.raises(HTTPException):
+            validate_selection(
+                "muse",
+                generation_mode=mode,
+                resolution=resolution,
+                aspect_ratio="16:9",
+                duration=duration,
+                output_format="mp4",
+                generate_audio=None,
+            )
+
+
 async def _video_config(model_type: str) -> AiModelConfig:
     return await AiModelConfig.create(
         task_type=AiTaskTypeEnum.video.value,
@@ -207,6 +287,8 @@ def test_every_video_model_type_has_capabilities_and_factory_registration():
         ("minimax_h3", MiniMaxH3Generator, VideoModelTypeEnum.minimax),
         ("wan_3", Wan3Generator, VideoModelTypeEnum.wan),
         ("happywan", SeedanceGenerator, VideoModelTypeEnum.wan),
+        ("seedance_2_6", SeedanceGenerator, VideoModelTypeEnum.seedance),
+        ("muse", SeedanceGenerator, VideoModelTypeEnum.muse),
     ],
 )
 async def test_video_factory_selects_adapter_for_every_model_type(

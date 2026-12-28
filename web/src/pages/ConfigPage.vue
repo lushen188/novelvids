@@ -162,6 +162,8 @@ const VIDEO_MODEL_PRESETS: Record<VideoGenerationModelType, { baseUrl: string; m
   minimax_h3: { baseUrl: 'https://api.minimaxi.com', model: 'MiniMax-H3', protocol: 'minimax' },
   wan_3: { baseUrl: 'https://YOUR_WORKSPACE_ID.cn-beijing.maas.aliyuncs.com', model: 'wan3.0-video', protocol: 'dashscope' },
   happywan: { baseUrl: 'https://shihui.songjet.cn/api/v3', model: 'happywan-0.12元/s', protocol: 'volcengine_ark' },
+  seedance_2_6: { baseUrl: 'https://shihui.songjet.cn/api/v3', model: 'seedance-2.6-720p-特价0.4元/秒', protocol: 'volcengine_ark' },
+  muse: { baseUrl: 'https://shihui.songjet.cn/api/v3', model: 'muse-2.0-0.1元每秒', protocol: 'volcengine_ark' },
 }
 
 const configs = ref<AiModelConfig[]>([])
@@ -790,6 +792,12 @@ const selectedVideoProtocolHint = computed(() => {
   }
   if (form.value.video_model_type === 'happywan') {
     return tr('填写拾绘渠道的 /api/v3 地址与 API Key；模型名称填写拾绘模型目录中的 HappyWan 套餐 ID。提交到 /contents/generations/tasks，支持 4–45 秒、50 图 / 10 视频 / 10 音频。')
+  }
+  if (form.value.video_model_type === 'seedance_2_6') {
+    return tr('填写拾绘渠道的 /api/v3 地址与 API Key；模型名称填写拾绘模型目录中的 Seedance 2.6 套餐 ID。提交到 /contents/generations/tasks，支持 4–30 秒、30 图 / 10 视频 / 10 音频；可用分辨率随套餐不同，以拾绘套餐说明为准。')
+  }
+  if (form.value.video_model_type === 'muse') {
+    return tr('填写拾绘渠道的 /api/v3 地址与 API Key；模型名称填写拾绘模型目录中的 Muse 套餐 ID。提交到 /contents/generations/tasks，仅 720p，支持 1–30 秒、最多 10 张参考图，不支持参考视频、参考音频与首尾帧。')
   }
   return tr('提交到 /contents/generations/tasks，并通过任务 ID 异步查询结果。')
 })

@@ -162,6 +162,8 @@ class VideoGenerationModelTypeEnum(NicknameStrEnum):
     minimax_h3_autodl = "minimax_h3_autodl", "MiniMax H3 · AutoDL"
     wan_3 = "wan_3", "Wan 3.0"
     happywan = "happywan", "HappyWan"
+    seedance_2_6 = "seedance_2_6", "Doubao Seedance 2.6"
+    muse = "muse", "Muse"
 
 
 @enum_description

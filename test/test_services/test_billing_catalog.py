@@ -65,6 +65,24 @@ def test_wan3_pricing_starts_zero_until_admin_configures_contract_price():
     assert pricing["prices"] == {"480P": 0.0, "720P": 0.0, "1080P": 0.0}
 
 
+def test_shihui_seedance_2_6_and_muse_pricing_start_zero_until_admin_configures_plan_price():
+    seedance = pricing_for(SimpleNamespace(
+        image_model_type=None,
+        video_model_type="seedance_2_6",
+        model="seedance-2.6-企业专享",
+    ))
+    assert seedance["billing_unit"] == "second"
+    assert seedance["prices"] == {"480p": 0.0, "720p": 0.0, "1080p": 0.0, "4k": 0.0}
+
+    muse = pricing_for(SimpleNamespace(
+        image_model_type=None,
+        video_model_type="muse",
+        model="muse-2.0-0.1元每秒",
+    ))
+    assert muse["billing_unit"] == "second"
+    assert muse["prices"] == {"720p": 0.0}
+
+
 def test_pricing_for_llm_model():
     config = SimpleNamespace(
         image_model_type=None,

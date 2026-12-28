@@ -97,6 +97,25 @@ VIDEO_PRICING: dict[str, dict] = {
         "prices": {"480p": 0.0, "720p": 0.0, "1080p": 0.0},
         "video_reference_prices": {"480p": 0.0, "720p": 0.0, "1080p": 0.0},
     },
+    # Doubao Seedance 2.6 经拾绘渠道计费；4 个套餐刊例不同（0.4 元/秒、5 元/次等），
+    # 以零价档位初始化，由后台按实际套餐填写；按次计费套餐可把计费单位改为 per_video。
+    "seedance_2_6": {
+        "type": "video",
+        "currency": "CNY",
+        "billing_unit": "second",
+        "reference_video_rounding": "nearest_second",
+        "prices": {"480p": 0.0, "720p": 0.0, "1080p": 0.0, "4k": 0.0},
+        "video_reference_prices": {"480p": 0.0, "720p": 0.0, "1080p": 0.0, "4k": 0.0},
+    },
+    # Muse 经拾绘渠道按秒计费（0.1 元/秒），仅 720p 一档，以零价初始化，由后台填写。
+    "muse": {
+        "type": "video",
+        "currency": "CNY",
+        "billing_unit": "second",
+        "reference_video_rounding": "nearest_second",
+        "prices": {"720p": 0.0},
+        "video_reference_prices": {"720p": 0.0},
+    },
 }
 
 # 语音识别模型：按分钟计费（元 / 分钟）
