@@ -9,7 +9,7 @@ from typing import Any
 
 from models.asset import Asset
 from models.asset_variant import AssetVariant
-from services.image_inputs import resolve_image_source
+from services.image_inputs import resolve_image_source, resolve_video_image_source
 from utils.messages import localized_message
 
 logger = logging.getLogger(__name__)
@@ -74,6 +74,7 @@ async def resolve_assets(
     selected_variant_ids: Mapping[int, VariantSelection] | None = None,
     *,
     include_selected: bool = False,
+    team_id: int | None = None,
 ) -> list[dict[str, Any]]:
     """解析分镜使用的资产及形态，返回视频模型 subjects。
 
@@ -146,7 +147,7 @@ async def resolve_assets(
         subjects.append({
             "name": f"{matched.canonical_name}#{variant.name}" if variant and (qualified or multiple) else matched.canonical_name,
             "variant_name": variant.name if variant else None,
-            "images": _collect_images(matched, variant),
+            "images": await _collect_images(matched, variant, team_id=team_id),
             "description": (variant.description or variant.base_traits) if variant else matched.description or matched.base_traits or "",
         })
 
@@ -263,8 +264,10 @@ def _find_chapter_variant(
     return max(matching, key=lambda variant: variant.id, default=None)
 
 
-def _collect_images(asset: Asset, variant: AssetVariant | None = None) -> list[str]:
-    """收集资产采用的参考图（URL 直接返回，本地路径转 base64）。
+async def _collect_images(
+    asset: Asset, variant: AssetVariant | None = None, *, team_id: int | None = None,
+) -> list[str]:
+    """收集资产采用的参考图（URL 直接返回，本地路径按 OSS 状态转公网地址或 base64）。
 
     基础资产默认只传当前主图；只有显式配置 ``selected_image_urls`` 时才传多张。
     视觉形态仍保留自身的多图语义。
@@ -299,7 +302,7 @@ def _collect_images(asset: Asset, variant: AssetVariant | None = None) -> list[s
             continue
         seen.add(path)
         try:
-            images.append(resolve_image_source(path))
+            images.append(await resolve_video_image_source(path, team_id=team_id))
         except FileNotFoundError:
             logger.warning("resolve_assets: image not found: %s", path)
             continue

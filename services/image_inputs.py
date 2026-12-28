@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 from pathlib import Path
 
 from config import settings
 from services.cover_derivatives import local_media_path
-from services.oss import resolve_media_url
+from services.oss import oss, resolve_media_url
 
 
 MIME_TYPES = {
@@ -45,6 +46,26 @@ def resolve_image_source(raw: str) -> str:
             raise FileNotFoundError("Invalid local reference image path")
         resolved = str(path)
     return image_to_base64(resolved)
+
+
+async def resolve_video_image_source(raw: str, *, team_id: int | None = None) -> str:
+    """Resolve one image for a video provider.
+
+    中转视频渠道只接受公网 HTTPS 图片地址：OSS 启用时，本地图片按内容哈希上传后返回公网地址；
+    OSS 未启用，或输入本来就是 URL / data URI 时，行为与 ``resolve_image_source`` 一致。
+    """
+    resolved = resolve_media_url(raw) or raw
+    if resolved.startswith(("http://", "https://", "data:")):
+        return resolved
+    if not oss.enabled:
+        return resolve_image_source(raw)
+    path = local_media_path(Path(settings.MEDIA_PATH), resolved) if resolved.startswith("/media/") else Path(resolved)
+    if path is None or not path.is_file():
+        raise FileNotFoundError(f"Image not found: {raw}")
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    key = f"uploads/{team_id or 0}/video-refs/{digest}{path.suffix.lower()}"
+    await oss.put_file(key, path, MIME_TYPES.get(path.suffix.lower(), "image/jpeg"))
+    return resolve_media_url(key) or key
 
 
 def resolve_reference_images(values: list[str], *, cat_api: bool = False) -> list[str]:

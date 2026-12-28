@@ -258,6 +258,7 @@ async def _preflight_video_references(req, *, scene, config, capabilities, selec
             selected_asset_ids=[asset.id for asset in scene.assets],
             selected_variant_ids=normalize_selected_variant_ids(metadata.get("asset_variant_ids")),
             **({"include_selected": True} if prompt_model else {}),
+            team_id=team_id,
         )
     except ValueError as error:
         raise HTTPException(409, detail=str(error)) from None

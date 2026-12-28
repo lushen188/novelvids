@@ -1548,6 +1548,48 @@ async def test_blocking_map_uploads_to_oss_with_content_hash_key_when_oss_enable
     assert "@图片1" in parts[0]["text"]
 
 
+@pytest.mark.asyncio
+async def test_local_asset_image_uploads_to_oss_and_sends_https_url_when_oss_enabled(monkeypatch, tmp_path):
+    """资产主图是本地 /media 路径且 OSS 启用时：按内容哈希上传，发给供应商的是公网 HTTPS 地址而不是 base64。"""
+    import hashlib
+    import httpx
+    import json
+    from types import SimpleNamespace
+    from config import settings
+    from models.asset import Asset
+
+    monkeypatch.setattr(settings, "MEDIA_PATH", str(tmp_path))
+    png = b"\x89PNG\r\n\x1a\n" + b"1" * 32
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "assets" / "hero.png").write_bytes(png)
+    local = "/media/assets/hero.png"
+    fake_oss = SimpleNamespace(enabled=True, put_file=AsyncMock())
+    monkeypatch.setattr("services.image_inputs.oss", fake_oss)
+    monkeypatch.setattr("services.image_inputs.resolve_media_url",
+                        lambda raw: f"https://cdn.example.com/{raw}" if raw.startswith("uploads/") else raw)
+    scene, config = await _create_scene_with_config(prompt="@{墨星晨}站在雪夜里。", video_model_type="seedance_2_5",
+                                                   api_protocol="volcengine_ark")
+    chapter = await scene.chapter
+    asset = await Asset.create(novel_id=chapter.novel_id, asset_type=1, canonical_name="墨星晨", main_image=local)
+    await scene.assets.add(asset)
+    bodies = []
+    real = httpx.AsyncClient
+    def reply(request):
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, json={"id": "mock", "task_id": "mock"})
+    monkeypatch.setattr(httpx, "AsyncClient", lambda *a, **kw: real(*a, **kw, transport=httpx.MockTransport(reply)))
+
+    await video_controller._submit_generation(
+        VideoGenerateRequest(scene_id=scene.id, model_config_id=config.id, generate_audio=False), team_id=3)
+
+    expected = "uploads/3/video-refs/" + hashlib.sha256(png).hexdigest() + ".png"
+    fake_oss.put_file.assert_awaited_once()
+    assert fake_oss.put_file.await_args.args[0] == expected
+    assert fake_oss.put_file.await_args.args[2] == "image/png"
+    urls = [p["image_url"]["url"] for p in bodies[0]["content"] if p["type"] == "image_url"]
+    assert urls == ["https://cdn.example.com/" + expected]
+
+
 @pytest.mark.parametrize('imported_kind', ['missing', 'invalid_svg', 'invalid_png'])
 @pytest.mark.parametrize('with_drawable_plan', [False, True])
 async def test_video_falls_back_when_an_imported_blocking_image_cannot_be_used(

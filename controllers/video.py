@@ -35,7 +35,7 @@ from services.video.base import VideoProviderError, VideoRequestNotFound
 from services.video.asset_resolver import (
     normalize_selected_variant_ids,
     resolve_assets,
-    resolve_image_source,
+    resolve_video_image_source,
 )
 from services.video.capabilities import validate_selection
 from services.video.capabilities import capabilities_for_config
@@ -660,6 +660,7 @@ class VideoController(CRUDBase[Video, dict, dict]):
                 selected_asset_ids=[asset.id for asset in scene.assets],
                 selected_variant_ids=normalize_selected_variant_ids(metadata.get("asset_variant_ids")),
                 **({"include_selected": True} if prompt_model and req.generation_mode == "reference" else {}),
+                team_id=team_id,
             )
         except ValueError as error:
             raise HTTPException(409, detail=str(error)) from None
@@ -694,8 +695,8 @@ class VideoController(CRUDBase[Video, dict, dict]):
             first_frame = resolve_media_url(req.first_frame_url) or req.first_frame_url
             last_frame = resolve_media_url(req.last_frame_url) or req.last_frame_url
             try:
-                first_frame = resolve_image_source(first_frame)
-                last_frame = resolve_image_source(last_frame)
+                first_frame = await resolve_video_image_source(first_frame, team_id=team_id)
+                last_frame = await resolve_video_image_source(last_frame, team_id=team_id)
             except FileNotFoundError as error:
                 raise HTTPException(400, detail=localized_message('首尾帧图片不存在：{p1}', p1=f'{error}')) from error
         reference_images: list[str] = []
@@ -747,7 +748,7 @@ class VideoController(CRUDBase[Video, dict, dict]):
             if reference.type == "image":
                 try:
                     reference_images.append(
-                        resolve_image_source(resolve_media_url(reference.url) or reference.url)
+                        await resolve_video_image_source(reference.url, team_id=team_id)
                     )
                     image_mentions[reference.mention_url or reference.url] = reference_images[-1]
                 except FileNotFoundError as error:
