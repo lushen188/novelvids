@@ -44,7 +44,7 @@ const tabs: Array<{ key: SettingsTabKey; label: string; icon: typeof Globe }> = 
   { key: 'storage', get label() { return tr('存储配置') }, icon: HardDrive },
 ]
 
-const validTabKeys = new Set<SettingsTabKey>(['general', 'agreements', 'auth', 'email', 'payment', 'storage', 'version'])
+const validTabKeys = new Set<SettingsTabKey>(['general', 'agreements', 'auth', 'email', 'payment', 'storage'])
 function resolveInitialTab(): SettingsTabKey {
   if (typeof window === 'undefined') return 'general'
   const hash = window.location.hash || ''
