@@ -150,7 +150,7 @@ def test_happywan_follows_shihui_documented_capabilities():
 def test_seedance_2_6_follows_shihui_documented_capabilities():
     capabilities = capabilities_for("seedance_2_6")
     assert capabilities.api_protocol == ImageApiProtocol.volcengine_ark
-    assert capabilities.resolutions == ("480p", "720p", "1080p", "4k")
+    assert capabilities.resolutions == ("720p", "1080p", "4k")
     assert capabilities.default_resolution == "720p"
     assert capabilities.aspect_ratios == ("16:9", "9:16", "1:1", "4:3", "3:4", "21:9")
     assert (capabilities.duration_min, capabilities.duration_max) == (4, 30)
@@ -178,6 +178,48 @@ def test_seedance_2_6_follows_shihui_documented_capabilities():
                 output_format="mp4",
                 generate_audio=True,
             )
+    with pytest.raises(HTTPException):
+        validate_selection(
+            "seedance_2_6",
+            generation_mode="reference",
+            resolution="480p",
+            aspect_ratio="16:9",
+            duration=10,
+            output_format="mp4",
+            generate_audio=True,
+        )
+
+
+def test_seedance_2_6_flash_follows_shihui_flash_plan_limits():
+    capabilities = capabilities_for("seedance_2_6_flash")
+    assert capabilities.api_protocol == ImageApiProtocol.volcengine_ark
+    assert capabilities.resolutions == ("480p", "720p", "1080p")
+    assert capabilities.default_resolution == "720p"
+    assert capabilities.aspect_ratios == ("16:9", "9:16", "1:1", "4:3", "3:4", "21:9")
+    assert (capabilities.duration_min, capabilities.duration_max) == (4, 30)
+    assert (capabilities.max_reference_images, capabilities.max_reference_videos, capabilities.max_reference_audios) == (10, 5, 5)
+    assert capabilities.generation_modes == ("reference",)
+
+    selected = validate_selection(
+        "seedance_2_6_flash",
+        generation_mode="reference",
+        resolution="480p",
+        aspect_ratio="9:16",
+        duration=30,
+        output_format="mp4",
+        generate_audio=True,
+    )
+    assert (selected.resolution, selected.aspect_ratio, selected.duration) == ("480p", "9:16", 30)
+    with pytest.raises(HTTPException):
+        validate_selection(
+            "seedance_2_6_flash",
+            generation_mode="reference",
+            resolution="4k",
+            aspect_ratio="16:9",
+            duration=10,
+            output_format="mp4",
+            generate_audio=True,
+        )
 
 
 def test_muse_follows_shihui_documented_capabilities():
@@ -289,6 +331,7 @@ def test_every_video_model_type_has_capabilities_and_factory_registration():
         ("happywan", SeedanceGenerator, VideoModelTypeEnum.wan),
         ("seedance_2_6", SeedanceGenerator, VideoModelTypeEnum.seedance),
         ("muse", SeedanceGenerator, VideoModelTypeEnum.muse),
+        ("seedance_2_6_flash", SeedanceGenerator, VideoModelTypeEnum.seedance),
     ],
 )
 async def test_video_factory_selects_adapter_for_every_model_type(

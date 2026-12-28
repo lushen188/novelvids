@@ -365,11 +365,12 @@ CAPABILITIES: dict[VideoGenerationModelTypeEnum, VideoModelCapabilities] = {
     ),
     # 拾绘 Doubao Seedance 2.6：参考素材生视频 / 文生视频，4–30 秒逐秒可选，6 种固定比例；
     # 文档未提供首尾帧模式。拾绘目录含 4 个套餐，分辨率各不相同
-    # （720p / 480p+720p+1080p / 720p+1080p+4k），参考上限 30 图 / 10 视频 / 10 音频
-    # （flash 套餐为 10 / 5 / 5）。此处取各套餐并集，默认 720p 为四个套餐共有档位；
+    # （720p / 480p+720p+1080p / 720p+1080p+4k），参考上限 30 图 / 10 视频 / 10 音频；
+    # flash 套餐（480p–1080p、10 / 5 / 5）限制不同，已拆为独立的 seedance_2_6_flash 类型。
+    # 此处取其余三个套餐并集 720p / 1080p / 4k，默认 720p 为共有档位；
     # 套餐不支持的档位由拾绘侧拒绝（HTTP 400，不计费），后台可按实际套餐用能力覆盖收窄。
     VideoGenerationModelTypeEnum.seedance_2_6: VideoModelCapabilities(
-        resolutions=("480p", "720p", "1080p", "4k"),
+        resolutions=("720p", "1080p", "4k"),
         aspect_ratios=HAPPYWAN_RATIOS,
         aspect_ratios_by_mode={"reference": HAPPYWAN_RATIOS},
         output_formats=("mp4",),
@@ -417,6 +418,31 @@ CAPABILITIES: dict[VideoGenerationModelTypeEnum, VideoModelCapabilities] = {
         default_resolution="720p",
         default_aspect_ratio="16:9",
         default_generate_audio=False,
+    ),
+    # 拾绘 Doubao Seedance 2.6 Flash（套餐 seedance-2.6-flash-企业专享）：参考素材生视频 / 文生视频，
+    # 4–30 秒逐秒可选，6 种固定比例，480p / 720p / 1080p；参考上限 10 图 / 5 视频 / 5 音频，
+    # 比标准 2.6 少且没有 4k，故单独成类型，避免用户提交后才被拾绘拒绝。
+    VideoGenerationModelTypeEnum.seedance_2_6_flash: VideoModelCapabilities(
+        resolutions=("480p", "720p", "1080p"),
+        aspect_ratios=HAPPYWAN_RATIOS,
+        aspect_ratios_by_mode={"reference": HAPPYWAN_RATIOS},
+        output_formats=("mp4",),
+        generation_modes=("reference",),
+        duration_min=4,
+        duration_max=30,
+        supports_auto_duration=False,
+        supports_audio=True,
+        max_reference_images=10,
+        max_reference_videos=5,
+        max_reference_audios=5,
+        reference_video_duration_max=30,
+        reference_video_total_duration_max=30,
+        reference_audio_duration_max=30,
+        reference_audio_total_duration_max=30,
+        reference_audio_duration_min=2,
+        max_request_size_mb=64,
+        default_resolution="720p",
+        default_aspect_ratio="16:9",
     ),
 }
 

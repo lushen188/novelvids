@@ -116,4 +116,8 @@ video_generator_factory = VideoGeneratorFactory({
     VideoGenerationModelTypeEnum.muse: VideoGeneratorAdapterSpec(
         SeedanceGenerator, VideoModelTypeEnum.muse
     ),
+    # 拾绘渠道的 Doubao Seedance 2.6 Flash 同样走火山方舟兼容格式，复用 Seedance 适配器。
+    VideoGenerationModelTypeEnum.seedance_2_6_flash: VideoGeneratorAdapterSpec(
+        SeedanceGenerator, VideoModelTypeEnum.seedance
+    ),
 }, protocol_registry={ImageApiProtocol.unified_video: UnifiedVideoGenerator, ImageApiProtocol.novelvids: UnifiedVideoGenerator})

@@ -100,7 +100,6 @@
       "Seedance 2.6",
       "seedance-2.6",
       "seedance-2.6-720p-特价0.4元/秒",
-      "seedance-2.6-flash-企业专享",
       "seedance-2.6-企业专享",
       "seedance-2.6-特价5元/次"
     ],
@@ -115,6 +114,16 @@
       "muse-2.0",
       "muse-video-0.1元每秒",
       "muse-2.0-0.1元每秒"
+    ],
+    "source": "https://shihui.songjet.cn/api-docs"
+  },
+  "seedance_2_6_flash": {
+    "skill": "sd25-pe",
+    "aliases": [
+      "Doubao Seedance 2.6 Flash",
+      "Seedance 2.6 Flash",
+      "seedance-2.6-flash",
+      "seedance-2.6-flash-企业专享"
     ],
     "source": "https://shihui.songjet.cn/api-docs"
   }

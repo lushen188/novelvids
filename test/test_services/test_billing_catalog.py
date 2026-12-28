@@ -72,7 +72,15 @@ def test_shihui_seedance_2_6_and_muse_pricing_start_zero_until_admin_configures_
         model="seedance-2.6-企业专享",
     ))
     assert seedance["billing_unit"] == "second"
-    assert seedance["prices"] == {"480p": 0.0, "720p": 0.0, "1080p": 0.0, "4k": 0.0}
+    assert seedance["prices"] == {"720p": 0.0, "1080p": 0.0, "4k": 0.0}
+
+    flash = pricing_for(SimpleNamespace(
+        image_model_type=None,
+        video_model_type="seedance_2_6_flash",
+        model="seedance-2.6-flash-企业专享",
+    ))
+    assert flash["billing_unit"] == "second"
+    assert flash["prices"] == {"480p": 0.0, "720p": 0.0, "1080p": 0.0}
 
     muse = pricing_for(SimpleNamespace(
         image_model_type=None,

@@ -164,6 +164,7 @@ class VideoGenerationModelTypeEnum(NicknameStrEnum):
     happywan = "happywan", "HappyWan"
     seedance_2_6 = "seedance_2_6", "Doubao Seedance 2.6"
     muse = "muse", "Muse"
+    seedance_2_6_flash = "seedance_2_6_flash", "Doubao Seedance 2.6 Flash"
 
 
 @enum_description
