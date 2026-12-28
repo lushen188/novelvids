@@ -126,6 +126,11 @@ describe('SystemSettingsPage 6-tab Cat API-style system configuration', () => {
     expect(tabLabels).toEqual(['通用设置', '登录条款', '注册与认证', '邮件配置', '支付配置', '存储配置'])
     expect(wrapper.find('[data-test="sys-header-version-pill"]').exists()).toBe(false)
     expect(wrapper.find('[data-test="toggle-release-banner"]').exists()).toBe(false)
+    // General tab exposes team custom model toggle and top release banner toggle
+    const teamModelSwitch = wrapper.get('[data-test="toggle-team-model-config"]')
+    expect(teamModelSwitch.attributes('aria-checked')).toBe('true')
+    await teamModelSwitch.trigger('click')
+    expect(teamModelSwitch.attributes('aria-checked')).toBe('false')
 
     // Switch to Email tab -> verify masked SMTP password dots & live iframe preview
     await wrapper.get('[data-test="sys-tab-email"]').trigger('click')
@@ -137,6 +142,12 @@ describe('SystemSettingsPage 6-tab Cat API-style system configuration', () => {
 
     // Switch to Payment tab -> verify all sensitive credentials are masked with dots by default and only revealed on click
     await wrapper.get('[data-test="sys-tab-payment"]').trigger('click')
+    expect(wrapper.text()).toContain('码支付（MaPay）')
+    expect(wrapper.get('input[aria-label="易支付网关地址（API Base）"]').attributes('type')).toBe('url')
+    expect(wrapper.get('[aria-label="下单交互模式"][aria-haspopup="listbox"]').text()).toContain('mapi.php')
+    expect(wrapper.get('[data-test="toggle-mapay-refund"]').attributes('aria-checked')).toBe('false')
+    expect(wrapper.get('input[aria-label="码支付商户密钥（KEY）"]').attributes('type')).toBe('password')
+    expect(wrapper.get('input[aria-label="码支付异步通知地址"]').attributes('type')).toBe('url')
     const appIdInput = wrapper.get('input[aria-label="应用 AppID"]')
     expect(appIdInput.attributes('type')).toBe('password')
     expect((appIdInput.element as HTMLInputElement).value).toBe('wx-demo-appid-001')
@@ -182,6 +193,7 @@ describe('SystemSettingsPage 6-tab Cat API-style system configuration', () => {
     await flushPromises()
 
     expect(updateSpy).toHaveBeenCalledOnce()
+    expect(updateSpy.mock.calls[0]?.[0]).toMatchObject({ team_model_config_enabled: false })
     expect(notice.success).toHaveBeenCalledWith('系统设置已保存并立即生效')
     wrapper.unmount()
   })
